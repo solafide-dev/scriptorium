@@ -105,7 +105,13 @@ impl ZipSource {
             if f.is_dir() {
                 continue;
             }
-            let name = f.name().replace('\\', "/");
+            let name = f
+                .name()
+                .map_err(|e| Error::Zip {
+                    path: path.to_path_buf(),
+                    message: e.to_string(),
+                })?
+                .replace('\\', "/");
             let mut data = Vec::new();
             f.read_to_end(&mut data).map_err(|e| io(path, e))?;
             entries.insert(name, data);
