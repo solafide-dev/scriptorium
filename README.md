@@ -1,4 +1,6 @@
-<!-- Banner placeholder: the Scriptorium banner will go here once branding is chosen. -->
+<p align="center">
+  <img src="docs/images/banner.png" alt="Scriptorium: read any Bible file, in any format" width="800">
+</p>
 
 # Scriptorium
 
