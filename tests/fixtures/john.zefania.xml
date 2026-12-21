@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<XMLBIBLE biblename="Test Bible">
+  <INFORMATION><title>Test Bible</title><language>ENG</language></INFORMATION>
+  <BIBLEBOOK bnumber="43" bname="John" bsname="Joh">
+    <CHAPTER cnumber="3">
+      <VERS vnumber="16">For God so loved the world that He gave His one and only Son, that everyone who believes in Him shall not perish but have eternal life.</VERS>
+      <VERS vnumber="17">For God did not send His Son into the world to condemn the world, but to save the world through Him.</VERS>
+    </CHAPTER>
+  </BIBLEBOOK>
+</XMLBIBLE>

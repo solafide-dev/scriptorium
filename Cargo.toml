@@ -1,0 +1,24 @@
+[package]
+name = "scriptorium"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Read any Bible file (OSIS, USFM, USX, Zefania, SWORD) into one model."
+repository = "https://github.com/solafide-dev/scriptorium"
+readme = "README.md"
+keywords = ["bible", "osis", "usfm", "usx", "sword"]
+categories = ["parser-implementations"]
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+encoding_rs = "0.8"
+flate2 = "1"
+quick-xml = "0.41"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+zip = { version = "7", default-features = false, features = ["deflate"] }
+
+[profile.release]
+strip = true
+lto = "thin"

@@ -1,0 +1,218 @@
+//! The shared model every reader produces.
+
+use serde::{Deserialize, Serialize};
+
+use crate::books;
+
+/// A Bible translation read from a file, directory or zip.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Bible {
+    /// The format the Bible was read from, such as `usfm` or `sword`.
+    pub format: String,
+    /// Translation metadata found in the source.
+    pub metadata: Metadata,
+    /// Books, in the order they appear in the source.
+    pub books: Vec<Book>,
+    /// Things the reader noticed but could work around, such as unknown book ids.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+/// Translation metadata. Any field the source does not give is `None`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Metadata {
+    /// Name of the translation.
+    pub name: Option<String>,
+    /// Short abbreviation, such as `KJV`.
+    pub abbreviation: Option<String>,
+    /// Language code or name, as the source gives it.
+    pub language: Option<String>,
+    /// Copyright or license text, as the source gives it.
+    pub copyright: Option<String>,
+    /// Versification named by the source (SWORD `Versification=`, for example `KJV`).
+    pub versification: Option<String>,
+}
+
+/// One book.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Book {
+    /// USFM/Paratext book code, such as `JHN`. Unknown books keep the id the source used.
+    pub code: String,
+    /// Book name: the source's own name if it gives one, otherwise the English name.
+    pub name: String,
+    /// Chapters, in order.
+    pub chapters: Vec<Chapter>,
+}
+
+/// One chapter.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Chapter {
+    /// Chapter number.
+    pub number: u16,
+    /// Headings and titles that belong to the chapter but not to a verse
+    /// (section headings, psalm titles), in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headings: Vec<String>,
+    /// Verses, in order.
+    pub verses: Vec<Verse>,
+}
+
+/// One verse.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Verse {
+    /// Verse number as printed. `0` is used for material placed before verse 1.
+    pub number: u16,
+    /// Last verse of a bridged range when the source joins verses, as in `\v 1-2`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_number: Option<u16>,
+    /// The verse text, plain, with markup, footnotes and cross-references removed.
+    pub text: String,
+    /// Headings that appear inside or just before this verse.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headings: Vec<String>,
+    /// Footnotes and cross-references attached to this verse.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<Note>,
+}
+
+/// A footnote or cross-reference.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Note {
+    /// `footnote` or `cross-reference`.
+    pub kind: String,
+    /// The note text.
+    pub text: String,
+}
+
+/// A verse found by a lookup, with where it is.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FoundVerse<'a> {
+    /// Book code.
+    pub book: &'a str,
+    /// Book name.
+    pub book_name: &'a str,
+    /// Chapter number.
+    pub chapter: u16,
+    /// The verse.
+    #[serde(flatten)]
+    pub verse: &'a Verse,
+}
+
+impl Bible {
+    /// Finds a book by code, name or abbreviation, preferring books actually in this Bible.
+    pub fn book(&self, name: &str) -> Option<&Book> {
+        let code = books::by_name(name).map(|b| b.code);
+        self.books.iter().find(|b| {
+            b.code.eq_ignore_ascii_case(name.trim())
+                || Some(b.code.as_str()) == code
+                || b.name.eq_ignore_ascii_case(name.trim())
+        })
+    }
+
+    /// Number of books that contain at least one verse.
+    pub fn book_count(&self) -> usize {
+        self.books.iter().filter(|b| b.verse_count() > 0).count()
+    }
+
+    /// Total number of verses.
+    pub fn verse_count(&self) -> usize {
+        self.books.iter().map(Book::verse_count).sum()
+    }
+
+    /// Books outside the 66 of the Protestant canon (deuterocanon and others), by code.
+    pub fn extra_books(&self) -> Vec<&str> {
+        self.books
+            .iter()
+            .filter(|b| b.verse_count() > 0)
+            .filter(|b| {
+                !books::by_code(&b.code)
+                    .map(|i| i.protestant)
+                    .unwrap_or(false)
+            })
+            .map(|b| b.code.as_str())
+            .collect()
+    }
+
+    /// Adds a warning once.
+    pub fn warn(&mut self, message: String) {
+        if !self.warnings.contains(&message) {
+            self.warnings.push(message);
+        }
+    }
+
+    /// Sorts chapters and verses, merges repeated books, and drops books with no verses.
+    pub fn normalize(&mut self) {
+        let mut merged: Vec<Book> = Vec::new();
+        for book in self.books.drain(..) {
+            if let Some(existing) = merged.iter_mut().find(|b| b.code == book.code) {
+                for ch in book.chapters {
+                    if let Some(ech) = existing.chapters.iter_mut().find(|c| c.number == ch.number)
+                    {
+                        ech.headings.extend(ch.headings);
+                        ech.verses.extend(ch.verses);
+                    } else {
+                        existing.chapters.push(ch);
+                    }
+                }
+            } else {
+                merged.push(book);
+            }
+        }
+        for book in &mut merged {
+            for ch in &mut book.chapters {
+                ch.verses.retain(|v| {
+                    !v.text.is_empty() || !v.notes.is_empty() || !v.headings.is_empty()
+                });
+                ch.verses.sort_by_key(|v| v.number);
+                ch.verses.dedup_by(|a, b| {
+                    if a.number == b.number {
+                        if b.text.is_empty() {
+                            b.text = std::mem::take(&mut a.text);
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                });
+            }
+            book.chapters
+                .retain(|c| !c.verses.is_empty() || !c.headings.is_empty());
+            book.chapters.sort_by_key(|c| c.number);
+            book.chapters.retain(|c| !c.verses.is_empty());
+        }
+        merged.retain(|b| !b.chapters.is_empty());
+        self.books = merged;
+    }
+}
+
+impl Book {
+    /// Number of verses in the book.
+    pub fn verse_count(&self) -> usize {
+        self.chapters.iter().map(|c| c.verses.len()).sum()
+    }
+
+    /// Finds a chapter.
+    pub fn chapter(&self, number: u16) -> Option<&Chapter> {
+        self.chapters.iter().find(|c| c.number == number)
+    }
+}
+
+impl Chapter {
+    /// Finds a verse. A bridged verse (`1-2`) is found by any number in its range.
+    pub fn verse(&self, number: u16) -> Option<&Verse> {
+        self.verses.iter().find(|v| {
+            v.number == number
+                || v.end_number
+                    .map(|e| v.number <= number && number <= e)
+                    .unwrap_or(false)
+        })
+    }
+}
+
+/// Collapses every run of whitespace (including no-break spaces) into one space, and trims.
+pub fn clean_text(s: &str) -> String {
+    s.replace(['\u{b6}', '\u{204b}'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}

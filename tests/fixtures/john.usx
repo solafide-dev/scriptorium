@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<usx version="3.0">
+  <book code="JHN" style="id">Test fixture</book>
+  <chapter number="3" style="c" sid="JHN 3" />
+  <para style="s1">For God So Loved</para>
+  <para style="p">
+    <verse number="16" style="v" sid="JHN 3:16" />For God so loved the world that He gave His one and only Son, that everyone who believes in Him shall not perish but have eternal life.<verse eid="JHN 3:16" />
+    <verse number="17" style="v" sid="JHN 3:17" />For God did not send His Son into the world to condemn the world, but to save the world through Him.<verse eid="JHN 3:17" />
+  </para>
+</usx>

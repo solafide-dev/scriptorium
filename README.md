@@ -1,0 +1,113 @@
+<!-- Banner placeholder: the Scriptorium banner will go here once branding is chosen. -->
+
+# Scriptorium
+
+Scriptorium is a free, MIT-licensed Rust library and command-line tool from [Sola Fide](https://solafide.dev) that reads Bible files in many formats into one model. Give it a USFM, USX, OSIS, Zefania or SWORD file, folder or zip, and it gives you the same books, chapters and verses back, as JSON or plain text for other programs to use.
+
+The name is Latin: a *scriptorium* was the room in a monastery where scribes copied manuscripts from one form to another.
+
+Scriptorium is a **reader**, not a converter. It does not write other Bible formats, and it does not build search indexes (that is [ExAuditu](https://github.com/solafide-dev/exauditu)'s job).
+
+## Formats
+
+| Format | Status | Notes |
+| --- | --- | --- |
+| USFM | Works | USFM 2 and 3, including nested `\+w` markers. Section headings and parallel-passage references (`\s`, `\r`) become headings; footnotes and cross-references are kept as notes; Strong's attributes are stripped. |
+| USX | Works | USX 3, milestone verses. |
+| OSIS XML | Works | Milestone and container verses. Psalm titles become headings. |
+| Zefania XML | Works | Books by `bnumber`; `<CAPTION>` becomes a heading. |
+| SWORD (CrossWire) | Works for OSIS-markup modules; partial for others | `mods.d/*.conf` plus zText, zText4 (zlib) and rawText data, from a folder or zip. Locked modules (`CipherKey=` in the conf) give a clear error. Modules in GBF, ThML or plain-text markup are read, but superscriptions or tags can be left in verse text. LZSS-compressed modules are not supported. |
+
+The format is detected automatically from a file, a folder or a zip.
+
+Tested on the BSB and KJV in all five formats: every reader finds 66 books, the same verse set, and the same John 3:16.
+
+## Command line
+
+```bash
+scriptorium info bsb_usfm.zip              # detected format, metadata, books and verse counts
+scriptorium ref KJV.zip "Ps 23:1-6"        # look up a reference
+scriptorium ref kjv.osis.xml "Genesis 1-2"
+scriptorium dump bsb_usx.zip --format json > bsb.json
+scriptorium dump bsb_usx.zip --format text > bsb.txt
+scriptorium formats                       # list supported formats
+```
+
+`<file>` can be a single file, a folder of books, a zip, or a SWORD module folder or zip. `--format` (or `--input-format` for `dump`) forces the input format; `--json` makes `info` and `ref` print JSON.
+
+The text dump has one verse per line: `CODE C:V<TAB>text`, for example `JHN 3:16	For God so loved...`.
+
+## JSON schema
+
+`dump --format json` writes one object:
+
+```json
+{
+  "schema": "scriptorium/1",
+  "format": "usfm",
+  "metadata": {
+    "name": null,
+    "abbreviation": null,
+    "language": null,
+    "copyright": null,
+    "versification": null
+  },
+  "books": [
+    {
+      "code": "JHN",
+      "name": "John",
+      "chapters": [
+        {
+          "number": 3,
+          "headings": [],
+          "verses": [
+            {
+              "number": 16,
+              "text": "For God so loved the world...",
+              "headings": [],
+              "notes": [{ "kind": "footnote", "text": "..." }]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "warnings": []
+}
+```
+
+- `schema` is `scriptorium/1` and changes only if the layout changes incompatibly.
+- `books[].code` is the USFM/Paratext book code (`GEN`, `JHN`, `1CO`).
+- Empty `headings`, `notes` and `warnings`, and missing `end_number`, are left out. `end_number` appears when the source joins verses (`\v 1-2`).
+- Metadata fields the source does not give are `null`. USFM and USX files usually give none.
+
+## Library
+
+```rust
+use scriptorium::open;
+
+fn main() -> Result<(), scriptorium::Error> {
+    let bible = open("bsb_usfm.zip")?;
+    println!("{} books, {} verses", bible.books.len(), bible.verse_count());
+    for found in bible.lookup("John 3:16")? {
+        println!("{} {}:{} {}", found.book, found.chapter, found.verse.number, found.verse.text);
+    }
+    Ok(())
+}
+```
+
+## Copyright
+
+Bible files you open are under the copyright of their publishers, and following that copyright is your responsibility. Scriptorium reads whatever file you give it and does not police licenses. It has no built-in downloader or scraper for any translation.
+
+## Tests
+
+```bash
+cargo test                              # small fixtures
+python3 scripts/fetch-fixtures.py       # downloads the public-domain BSB and KJV test files, with sha256 checks
+cargo test                              # now also runs the real-file cross-check
+```
+
+## License
+
+MIT. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
