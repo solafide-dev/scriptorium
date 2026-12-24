@@ -1,5 +1,6 @@
 //! Integration tests on the real BSB and KJV files in all five formats.
-//! The files are not committed; `scripts/fetch-fixtures.sh` downloads them into `test-data/`.
+//! The files are not committed; `scripts/fetch-fixtures.py` downloads them into `test-data/`
+//! from the scriptorium-test-bibles repository.
 //! Without `test-data/`, these tests print a note and pass.
 
 use std::collections::BTreeMap;
@@ -52,7 +53,7 @@ fn real_bibles_agree_across_formats() {
     let root = data_dir();
     if !root.is_dir() {
         eprintln!(
-            "skipping: {} not found (run scripts/fetch-fixtures.sh)",
+            "skipping: {} not found (run scripts/fetch-fixtures.py)",
             root.display()
         );
         return;

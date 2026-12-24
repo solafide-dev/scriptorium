@@ -106,9 +106,11 @@ Bible files you open are under the copyright of their publishers, and following 
 
 ```bash
 cargo test                              # small fixtures
-python3 scripts/fetch-fixtures.py       # downloads the public-domain BSB and KJV test files, with sha256 checks
+python3 scripts/fetch-fixtures.py       # downloads the BSB and KJV test files, with sha256 checks
 cargo test                              # now also runs the real-file cross-check
 ```
+
+The real files are the BSB and KJV in all five formats. They are kept in [scriptorium-test-bibles](https://github.com/solafide-dev/scriptorium-test-bibles), which says where each came from and under what terms, and the script fetches them from there at a fixed commit.
 
 ## License
 

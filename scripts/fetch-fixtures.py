@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
-"""Download the public-domain BSB and KJV test files into test-data/ and check their sha256.
+"""Download the BSB and KJV test files into test-data/ and check their sha256.
 
-Full Bibles are not committed to this repo. Run this before `cargo test` to run the
-integration tests on real files. Uses only the Python 3 standard library, so it works
-on Linux, macOS and Windows.
+Full Bibles are not committed to this repository. They are kept, exactly as their
+sources served them, in https://github.com/solafide-dev/scriptorium-test-bibles, whose
+README says where each came from and under what terms. This script fetches them from
+that repository at a fixed commit, so a source changing or disappearing does not change
+the tests. Run it before `cargo test` to run the integration tests on real files. It
+uses only the Python 3 standard library, so it works on Linux, macOS and Windows.
+
+To change a file: change it in scriptorium-test-bibles, then set COMMIT and the file's
+sha256 here.
 """
 import hashlib
 import os
@@ -12,31 +18,21 @@ import urllib.request
 
 ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "test-data")
 
+COMMIT = "ec192c9ac6221266839767862538be9ae242965b"
+BASE = "https://raw.githubusercontent.com/solafide-dev/scriptorium-test-bibles/" + COMMIT + "/"
+
+# (path under test-data/ and in scriptorium-test-bibles, sha256)
 FILES = [
-    ("bsb/usfm/bsb_usfm.zip", "https://bereanbible.com/bsb_usfm.zip",
-     "be31ef23eb38492de9e6e17983b7d46a1a4abe010bd1ff2ad3e338795d21233d"),
-    ("bsb/usx/bsb_usx.zip", "https://bereanbible.com/bsb_usx.zip",
-     "f4074b1265199498114678517ae413b987d185ae4d811fa86976f5fbdbaa96fc"),
-    ("bsb/sword/BSB.zip", "https://crosswire.org/ftpmirror/pub/sword/packages/rawzip/BSB.zip",
-     "28d0680ff3204f0ff7e1be819068e88b674c0704c3ac05718e490d6e36ca236a"),
-    ("bsb/osis/bsb_osis.zip",
-     "https://freely-given.org/Software/BibleDropBox/Demos/BSB.USFM.Demo/BOS_OSIS_Export/Berean%20Standard%20Bible_OSIS_Bible.xml.zip",
-     "0f6da0c6b887143c94737ff4902b9287defb2c31258012c30f50a09a92e7e810"),
-    ("bsb/zefania/bsb_zefania.zip",
-     "https://freely-given.org/Software/BibleDropBox/Demos/BSB.USFM.Demo/BOS_Zefania_Export/Berean%20Standard%20Bible_Zefania_Bible.xml.zip",
-     "d205440af47138a214b872f0d7a5f4b2b8aa8e6cccc81d7ec6d3a8cd7f36b097"),
-    ("kjv/usfm/eng-kjv2006_usfm.zip", "https://ebible.org/Scriptures/eng-kjv2006_usfm.zip",
-     "78f16ccdd16a03866285e103a0bb147480efaab6466d345e6de26a6cf0486d92"),
-    ("kjv/sword/KJV.zip", "https://crosswire.org/ftpmirror/pub/sword/packages/rawzip/KJV.zip",
-     "873815aa4b4123025616d1f41eae75f412111275f4c3884e36f92d4f46dcba1d"),
-    ("kjv/osis/kjv.osis.xml", "https://gitlab.com/crosswire-bible-society/kjv/-/raw/master/kjv.osis.xml",
-     "4bcbfe45722fca396adbeac9c81025bbb173cb1e30296da90864f0400cb0e3f5"),
-    ("kjv/zefania/kjv_zefania.zip",
-     "https://github.com/biblenerd/Zefania-XML-Preservation/raw/main/zefania-sharp-sourceforge-backup/Bibles/ENG/King%20James/King%20James%20Version/SF_2009-01-23_ENG_KJV_(KING%20JAMES%20VERSION).zip",
-     "82f74c510c8bd719ec479ef52ac66236cd12b83166e925d868ffeb92d390a417"),
-    ("kjv/usx/kjv_usx.zip",
-     "https://freely-given.org/Software/BibleDropBox/Demos/KJV.USFM.Demo/BOS_USX3_Export/AllUSX3Files.zip",
-     "80abf01d54072c52914e0652eb7ea40a9ec31a2b730147a86f5fa0da4666e00a"),
+    ("bsb/usfm/bsb_usfm.zip", "be31ef23eb38492de9e6e17983b7d46a1a4abe010bd1ff2ad3e338795d21233d"),
+    ("bsb/usx/bsb_usx.zip", "f4074b1265199498114678517ae413b987d185ae4d811fa86976f5fbdbaa96fc"),
+    ("bsb/sword/BSB.zip", "28d0680ff3204f0ff7e1be819068e88b674c0704c3ac05718e490d6e36ca236a"),
+    ("bsb/osis/bsb_osis.zip", "2d377e69c6a5506f052ba95ed0abd6e5c7343040b83930fd8ffc3f7a6deda278"),
+    ("bsb/zefania/bsb_zefania.zip", "fa4423151c509445994865387ede0c5154cf58c6e83a546a6fad920d93b2d110"),
+    ("kjv/usfm/eng-kjv2006_usfm.zip", "78f16ccdd16a03866285e103a0bb147480efaab6466d345e6de26a6cf0486d92"),
+    ("kjv/sword/KJV.zip", "873815aa4b4123025616d1f41eae75f412111275f4c3884e36f92d4f46dcba1d"),
+    ("kjv/osis/kjv.osis.xml", "4bcbfe45722fca396adbeac9c81025bbb173cb1e30296da90864f0400cb0e3f5"),
+    ("kjv/zefania/kjv_zefania.zip", "82f74c510c8bd719ec479ef52ac66236cd12b83166e925d868ffeb92d390a417"),
+    ("kjv/usx/kjv_usx.zip", "325dd675c506a18ef318dd19a1abd3b1b9d6e549c7a4395a5a9af8bbfaa15c6a"),
 ]
 
 
@@ -50,13 +46,13 @@ def sha256(path):
 
 def main():
     bad = 0
-    for rel, url, want in FILES:
+    for rel, want in FILES:
         dest = os.path.join(ROOT, rel)
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         if os.path.exists(dest) and sha256(dest) == want:
             print(f"ok      {rel}")
             continue
-        req = urllib.request.Request(url, headers={"User-Agent": "scriptorium-fixtures"})
+        req = urllib.request.Request(BASE + rel, headers={"User-Agent": "scriptorium-fixtures"})
         with urllib.request.urlopen(req, timeout=120) as r, open(dest, "wb") as out:
             out.write(r.read())
         got = sha256(dest)
