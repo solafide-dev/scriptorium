@@ -42,12 +42,12 @@ jobs:
           mkdir "$name"
           if [ "$RUNNER_OS" = Windows ]; then
             cp target/${{ matrix.target }}/release/scriptorium.exe "$name/"
-            cp LICENSE README.md "$name/"
+            cp LICENSE NOTICE README.md "$name/"
             7z a "$name.zip" "$name"
             echo "asset=$name.zip" >> "$GITHUB_ENV"
           else
             cp target/${{ matrix.target }}/release/scriptorium "$name/"
-            cp LICENSE README.md "$name/"
+            cp LICENSE NOTICE README.md "$name/"
             tar -czf "$name.tar.gz" "$name"
             echo "asset=$name.tar.gz" >> "$GITHUB_ENV"
           fi

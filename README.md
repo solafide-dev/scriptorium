@@ -24,6 +24,24 @@ The format is detected automatically from a file, a folder or a zip.
 
 Tested on the BSB and KJV in all five formats: every reader finds 66 books, the same verse set, and the same John 3:16.
 
+## Download
+
+Downloads of the command-line program are on the [Releases page](https://github.com/solafide-dev/scriptorium/releases). Unpack the one for your system and run `scriptorium` from a terminal; there is nothing else to install.
+
+| System | Download |
+| --- | --- |
+| Windows | `...-x86_64-pc-windows-msvc.zip` |
+| macOS, Apple silicon | `...-aarch64-apple-darwin.tar.gz` |
+| macOS, Intel | `...-x86_64-apple-darwin.tar.gz` |
+| Linux | `...-x86_64-unknown-linux-gnu.tar.gz` |
+
+The builds are not code-signed yet, so the system may warn you the first time:
+
+- **Windows:** SmartScreen may say "Windows protected your PC". Choose **More info**, then **Run anyway**.
+- **macOS:** if it says the program cannot be opened, open **System Settings > Privacy & Security** and choose **Open Anyway**, or run `xattr -d com.apple.quarantine scriptorium` in the unpacked folder.
+
+To build it yourself with [Rust](https://rustup.rs) instead: `cargo install --git https://github.com/solafide-dev/scriptorium`.
+
 ## Command line
 
 ```bash
