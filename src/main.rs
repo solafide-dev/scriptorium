@@ -229,7 +229,7 @@ fn run() -> Result<(), String> {
             )
             .ok();
             writeln!(out, "  zefania  Zefania XML (.xml)").ok();
-            writeln!(out, "  sword    CrossWire SWORD modules (mods.d/*.conf with zText, zText4 or rawText data)").ok();
+            writeln!(out, "  sword    CrossWire SWORD modules (mods.d/*.conf with zText, zText4, rawText or rawText4 data)").ok();
             writeln!(out).ok();
             writeln!(out, "Output formats for `dump`: json, text. Scriptorium reads; it does not write Bible formats.").ok();
         }

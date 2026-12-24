@@ -9,18 +9,22 @@
 //!   verse index record is 10 bytes: block number (u32), offset in the uncompressed block
 //!   (u32), length (u16). zText4 uses 12-byte verse records with a u32 length.
 //! - rawText (uncompressed): `<t>` text and `<t>.vss` verse index; each record is 6 bytes:
-//!   offset (u32) and length (u16).
+//!   offset (u32) and length (u16). rawText4 uses 8-byte records with a u32 length.
 //!
 //! Within each testament the index has one entry per slot: entry 0 is unused, entry 1 is the
 //! testament introduction, then for each book a book introduction, and for each chapter a
-//! chapter introduction followed by its verses. Book order follows the module's versification.
+//! chapter introduction followed by its verses. The books, their order and their verse counts are
+//! those of the module's versification: see [`crate::versification`].
 
 use std::io::Read;
 
 use crate::books;
 use crate::error::Error;
 use crate::model::{clean_text, Bible, Book, Chapter, Verse};
-use crate::source::{join, Source};
+use crate::source::{decode_text, join, Source};
+use crate::versification;
+
+use super::sword_markup::{read_entry, tag_attr, Entry, Markup};
 
 /// A parsed `mods.d` configuration.
 #[derive(Debug, Clone, Default)]
@@ -55,7 +59,12 @@ impl Conf {
 /// Parses a SWORD configuration file.
 pub fn parse_conf(text: &str) -> Conf {
     let mut conf = Conf::default();
-    for line in text.trim_start_matches('\u{feff}').lines() {
+    // A line ending in a backslash goes on in the next.
+    let text = text
+        .trim_start_matches('\u{feff}')
+        .replace("\r\n", "\n")
+        .replace("\\\n", " ");
+    for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -73,23 +82,6 @@ pub fn parse_conf(text: &str) -> Conf {
     }
     conf
 }
-
-const OT: &[&str] = &[
-    "Gen", "Exod", "Lev", "Num", "Deut", "Josh", "Judg", "Ruth", "1Sam", "2Sam", "1Kgs", "2Kgs",
-    "1Chr", "2Chr", "Ezra", "Neh", "Esth", "Job", "Ps", "Prov", "Eccl", "Song", "Isa", "Jer",
-    "Lam", "Ezek", "Dan", "Hos", "Joel", "Amos", "Obad", "Jonah", "Mic", "Nah", "Hab", "Zeph",
-    "Hag", "Zech", "Mal",
-];
-const NT: &[&str] = &[
-    "Matt", "Mark", "Luke", "John", "Acts", "Rom", "1Cor", "2Cor", "Gal", "Eph", "Phil", "Col",
-    "1Thess", "2Thess", "1Tim", "2Tim", "Titus", "Phlm", "Heb", "Jas", "1Pet", "2Pet", "1John",
-    "2John", "3John", "Jude", "Rev",
-];
-const NT_SYNODAL: &[&str] = &[
-    "Matt", "Mark", "Luke", "John", "Acts", "Jas", "1Pet", "2Pet", "1John", "2John", "3John",
-    "Jude", "Rom", "1Cor", "2Cor", "Gal", "Eph", "Phil", "Col", "1Thess", "2Thess", "1Tim", "2Tim",
-    "Titus", "Phlm", "Heb", "Rev",
-];
 
 /// Maps a SWORD versification name to the name used in metadata.
 pub fn versification_label(v: &str) -> String {
@@ -116,26 +108,71 @@ pub fn versification_label(v: &str) -> String {
     }
 }
 
-fn versification_books(v: &str) -> Option<(&'static [&'static str], &'static [&'static str])> {
-    // Only used for modules whose markup does not name books (GBF, ThML, plain text).
-    // Protestant book lists; deuterocanonical books are only placed through OSIS markup.
-    match v.trim().to_ascii_lowercase().as_str() {
-        "" | "kjv" | "nrsv" | "nrsva" | "calvin" | "german" | "luther" | "segond" | "kjva"
-        | "synodalprot" | "darbyfr" => Some((OT, NT)),
-        "synodal" | "orthodox" => Some((OT, NT_SYNODAL)),
-        _ => None,
-    }
+/// Decodes entries. SWORD's default encoding is Latin-1, but modules that name none are sometimes
+/// UTF-8 all the same, so that is tried first.
+fn decode(entries: &[Slot], encoding: Option<&str>) -> Vec<String> {
+    let name = encoding.unwrap_or("").to_ascii_uppercase();
+    let enc = if name.contains("LATIN") || name.contains("1252") {
+        encoding_rs::WINDOWS_1252
+    } else if name.contains("1251") {
+        encoding_rs::WINDOWS_1251
+    } else if name.contains("UTF-16") {
+        encoding_rs::UTF_16LE
+    } else if name.is_empty()
+        && entries
+            .iter()
+            .any(|e| std::str::from_utf8(&e.data).is_err())
+    {
+        encoding_rs::WINDOWS_1252
+    } else {
+        encoding_rs::UTF_8
+    };
+    entries
+        .iter()
+        .map(|e| enc.decode_without_bom_handling(&e.data).0.into_owned())
+        .collect()
 }
 
-fn decode(bytes: &[u8], encoding: Option<&str>) -> String {
-    let enc = encoding.unwrap_or("UTF-8").to_ascii_uppercase();
-    if enc.contains("LATIN") || enc.contains("1252") {
-        encoding_rs::WINDOWS_1252.decode(bytes).0.into_owned()
-    } else if enc.contains("1251") {
-        encoding_rs::WINDOWS_1251.decode(bytes).0.into_owned()
-    } else {
-        String::from_utf8_lossy(bytes).into_owned()
+/// Unpacks LZSS data: groups of eight items, each a literal byte or a copy of 3 to 18 bytes from
+/// the last 4096, with a leading byte whose bits (lowest first) say which is which.
+fn lzss(data: &[u8]) -> Vec<u8> {
+    const SIZE: usize = 4096;
+    let mut window = [b' '; SIZE];
+    let mut at = SIZE - 18;
+    let mut out = Vec::new();
+    let mut input = data.iter().copied();
+    while let Some(flags) = input.next() {
+        for bit in 0..8 {
+            let Some(first) = input.next() else {
+                return out;
+            };
+            let (from, len) = if flags >> bit & 1 == 1 {
+                window[at] = first;
+                (at, 1)
+            } else {
+                let Some(second) = input.next() else {
+                    return out;
+                };
+                let from = first as usize | (second as usize & 0xF0) << 4;
+                (from, (second as usize & 0x0F) + 3)
+            };
+            for i in 0..len {
+                let byte = window[(from + i) % SIZE];
+                out.push(byte);
+                window[at] = byte;
+                at = (at + 1) % SIZE;
+            }
+        }
     }
+    out
+}
+
+/// One entry of a testament.
+#[derive(Default)]
+struct Slot {
+    /// Where the data is. Verses the source joins (`1-2`) share one place.
+    place: (usize, usize, usize),
+    data: Vec<u8>,
 }
 
 fn u16le(b: &[u8], i: usize) -> u16 {
@@ -159,42 +196,37 @@ fn read_testament(
     t: &str,
     conf: &Conf,
     four: bool,
-) -> Result<Option<Vec<Vec<u8>>>, Error> {
+) -> Result<Option<Vec<Slot>>, Error> {
     let module = conf.module.as_str();
     let driver = conf.get("ModDrv").unwrap_or("zText");
     let compress = conf
         .get("CompressType")
         .unwrap_or("ZIP")
         .to_ascii_uppercase();
-    let raw = driver.eq_ignore_ascii_case("rawText");
-    if raw {
+    if driver.to_ascii_lowercase().starts_with("rawtext") {
         let vss = join(dir, &format!("{t}.vss"));
         let dat = join(dir, t);
         let (Some(idx), Some(text)) = (src.read(&vss)?, src.read(&dat)?) else {
             return Ok(None);
         };
-        let mut out = Vec::new();
-        for i in 0..idx.len() / 6 {
-            let off = u32le(&idx, i * 6) as usize;
-            let len = u16le(&idx, i * 6 + 4) as usize;
-            if len == 0 || off >= text.len() {
-                out.push(Vec::new());
-            } else {
-                out.push(text[off..(off + len).min(text.len())].to_vec());
-            }
-        }
+        let out = idx
+            .chunks_exact(if four { 8 } else { 6 })
+            .map(|r| {
+                let off = u32le(r, 0) as usize;
+                let len = if four {
+                    u32le(r, 4) as usize
+                } else {
+                    u16le(r, 4) as usize
+                };
+                slot(&text, 0, off, len)
+            })
+            .collect();
         return Ok(Some(out));
-    }
-    if compress == "LZSS" {
-        return Err(unsupported(
-            module,
-            "LZSS compression is not supported (only zlib, the CompressType=ZIP default)",
-        ));
     }
     if compress == "BZIP2" || compress == "XZ" {
         return Err(unsupported(
             module,
-            format!("{compress} compression is not supported (only zlib)"),
+            format!("{compress} compression is not supported (only zlib and LZSS)"),
         ));
     }
     // zlib blocks; the extension is usually b*, but some modules use c*.
@@ -227,6 +259,10 @@ fn read_testament(
         }
         let end = (off + csize).min(bzz.len());
         let slice = &bzz[off..end];
+        if compress == "LZSS" {
+            blocks.push(lzss(slice));
+            continue;
+        }
         let mut d = flate2::read::ZlibDecoder::new(slice);
         let mut out = Vec::new();
         match d.read_to_end(&mut out) {
@@ -253,37 +289,22 @@ fn read_testament(
         } else {
             u16le(&bzv, base + 8) as usize
         };
-        if len == 0 || block >= blocks.len() {
-            out.push(Vec::new());
-            continue;
-        }
-        let b = &blocks[block];
-        let start = off.min(b.len());
-        let end = (off + len).min(b.len());
-        out.push(b[start..end].to_vec());
+        out.push(match blocks.get(block) {
+            Some(b) => slot(b, block, off, len),
+            None => Slot::default(),
+        });
     }
     Ok(Some(out))
 }
 
-/// Finds an attribute value in a tag body.
-fn tag_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    let mut rest = tag;
-    while let Some(i) = rest.find(name) {
-        let before_ok = i == 0 || rest.as_bytes()[i - 1].is_ascii_whitespace();
-        let after = &rest[i + name.len()..];
-        let after_trim = after.trim_start();
-        if before_ok && after_trim.starts_with('=') {
-            let v = after_trim[1..].trim_start();
-            let quote = v.chars().next()?;
-            if quote == '"' || quote == '\'' {
-                let v = &v[1..];
-                let end = v.find(quote)?;
-                return Some(&v[..end]);
-            }
-        }
-        rest = &rest[i + name.len()..];
+/// Cuts one entry out of its block.
+fn slot(text: &[u8], block: usize, off: usize, len: usize) -> Slot {
+    let start = off.min(text.len());
+    let end = off.saturating_add(len).min(text.len());
+    Slot {
+        place: (block, off, len),
+        data: text[start..end].to_vec(),
     }
-    None
 }
 
 fn tags<'a>(s: &'a str, name: &str) -> Vec<&'a str> {
@@ -330,206 +351,16 @@ fn chapter_start(entry: &str) -> Option<String> {
     None
 }
 
-#[allow(dead_code)]
-enum Markup {
-    Osis,
-    Gbf,
-    Thml,
-    Plain,
-}
-
-/// Turns one entry's markup into plain verse text, collecting notes and headings.
-fn entry_text(entry: &str, markup: &Markup, v: &mut Verse) {
-    let mut text = String::new();
-    let mut chars = entry.chars().peekable();
-    let mut skip_stack: Vec<String> = Vec::new();
-    let mut heading: Option<String> = None;
-    let mut note: Option<(String, String)> = None;
-    let s: String = chars.by_ref().collect();
-    let mut i = 0;
-    let bytes: Vec<char> = s.chars().collect();
-    while i < bytes.len() {
-        let c = bytes[i];
-        if c == '<' {
-            let Some(end) = bytes[i + 1..]
-                .iter()
-                .position(|&x| x == '>')
-                .map(|p| p + i + 1)
-            else {
-                break;
-            };
-            let tag: String = bytes[i + 1..end].iter().collect();
-            i = end + 1;
-            let closing = tag.starts_with('/');
-            let selfclose = tag.ends_with('/');
-            let body = tag.trim_start_matches('/').trim_end_matches('/');
-            let tname = body
-                .split(|c: char| c.is_whitespace())
-                .next()
-                .unwrap_or("")
-                .to_string();
-            let lname = tname.to_ascii_lowercase();
-            match markup {
-                Markup::Gbf => {
-                    // GBF: <RF>..</Rf> footnotes, <TS>..</Ts> headings, <FI> italics etc.
-                    if tname == "RF" {
-                        note = Some(("footnote".into(), String::new()));
-                    } else if tname == "Rf" {
-                        if let Some((k, n)) = note.take() {
-                            let n = clean_text(&n);
-                            if !n.is_empty() {
-                                v.notes.push(crate::model::Note { kind: k, text: n });
-                            }
-                        }
-                    } else if tname == "TS" {
-                        heading = Some(String::new());
-                    } else if tname == "Ts" {
-                        if let Some(h) = heading.take() {
-                            let h = clean_text(&h);
-                            if !h.is_empty() {
-                                v.headings.push(h);
-                            }
-                        }
-                    }
-                    continue;
-                }
-                _ => {}
-            }
-            if let Some(n) = note.as_mut() {
-                if (lname == "note" || lname == "xref") && closing {
-                    let (k, body) = note.take().unwrap();
-                    let body = clean_text(&body);
-                    if !body.is_empty() {
-                        v.notes.push(crate::model::Note {
-                            kind: k,
-                            text: body,
-                        });
-                    }
-                } else {
-                    let _ = n;
-                    if lname == "reference" || lname == "catchword" {
-                        // keep text
-                    }
-                }
-                continue;
-            }
-            if lname == "note" && !closing {
-                let ty = tag_attr(body, "type").unwrap_or("");
-                let kind = if ty.contains("cross") {
-                    "cross-reference"
-                } else {
-                    "footnote"
-                };
-                note = Some((kind.into(), String::new()));
-                if selfclose {
-                    note = None;
-                }
-                continue;
-            }
-            if let Some(h) = heading.as_mut() {
-                let _ = h;
-                if lname == "title" && closing {
-                    let h = heading.take().unwrap();
-                    let h = clean_text(&h);
-                    if !h.is_empty() {
-                        v.headings.push(h);
-                    }
-                } else if (lname == "note") && !closing {
-                    skip_stack.push("note".into());
-                }
-                continue;
-            }
-            if lname == "title" && !closing && matches!(markup, Markup::Osis) {
-                heading = Some(String::new());
-                continue;
-            }
-            if matches!(markup, Markup::Thml) && (lname == "scripcom" || lname == "note") {
-                if closing {
-                    if let Some((k, b)) = note.take() {
-                        let _ = (k, b);
-                    }
-                }
-            }
-            let _ = skip_stack;
-            // Block-level milestones separate words.
-            if matches!(lname.as_str(), "lb" | "milestone" | "div" | "p" | "lg" | "l" | "chapter" | "br" | "q" if !(lname == "q" && tag_attr(body, "marker").map(|m| !m.is_empty()).unwrap_or(false)))
-            {
-                text.push(' ');
-            }
-            continue;
-        }
-        if c == '&' {
-            if let Some(end) = bytes[i + 1..]
-                .iter()
-                .take(10)
-                .position(|&x| x == ';')
-                .map(|p| p + i + 1)
-            {
-                let ent: String = bytes[i + 1..end].iter().collect();
-                let rep = match ent.as_str() {
-                    "amp" => "&".to_string(),
-                    "lt" => "<".to_string(),
-                    "gt" => ">".to_string(),
-                    "quot" => "\"".to_string(),
-                    "apos" => "'".to_string(),
-                    "nbsp" => " ".to_string(),
-                    e if e.starts_with("#x") || e.starts_with("#X") => {
-                        u32::from_str_radix(&e[2..], 16)
-                            .ok()
-                            .and_then(char::from_u32)
-                            .map(|c| c.to_string())
-                            .unwrap_or_default()
-                    }
-                    e if e.starts_with('#') => e[1..]
-                        .parse::<u32>()
-                        .ok()
-                        .and_then(char::from_u32)
-                        .map(|c| c.to_string())
-                        .unwrap_or_default(),
-                    e => format!("&{e};"),
-                };
-                i = end + 1;
-                push_char(&mut text, &mut heading, &mut note, &rep);
-                continue;
-            }
-        }
-        i += 1;
-        push_char(&mut text, &mut heading, &mut note, &c.to_string());
-    }
-    let t = clean_text(&text.replace('\u{b6}', " "));
-    if v.text.is_empty() {
-        v.text = t;
-    } else if !t.is_empty() {
-        v.text = format!("{} {}", v.text, t);
-    }
-}
-
-fn push_char(
-    text: &mut String,
-    heading: &mut Option<String>,
-    note: &mut Option<(String, String)>,
-    c: &str,
-) {
-    if let Some(n) = note.as_mut() {
-        n.1.push_str(c);
-    } else if let Some(h) = heading.as_mut() {
-        h.push_str(c);
-    } else {
-        text.push_str(c);
-    }
-}
-
 /// Reads a SWORD module whose `.conf` is at `conf_path` inside `src`.
 pub fn read_sword(src: &dyn Source, conf_path: &str) -> Result<Bible, Error> {
     let conf_bytes = src
         .read(conf_path)?
         .ok_or_else(|| unsupported(conf_path, "configuration file not found"))?;
-    let conf = parse_conf(&String::from_utf8_lossy(&conf_bytes));
+    let conf = parse_conf(&decode_text(&conf_bytes));
     let module = conf.module.clone();
-    if let Some(key) = conf.get("CipherKey") {
-        if !key.is_empty() {
-            return Err(Error::LockedModule(module.clone()));
-        }
+    // An empty CipherKey= means the text is locked and the key has not been filled in.
+    if conf.get("CipherKey").is_some() {
+        return Err(Error::LockedModule(module.clone()));
     }
     let driver = conf.get("ModDrv").unwrap_or("").to_string();
     if !(driver.eq_ignore_ascii_case("zText")
@@ -539,7 +370,7 @@ pub fn read_sword(src: &dyn Source, conf_path: &str) -> Result<Bible, Error> {
     {
         return Err(unsupported(
             &module,
-            format!("module driver {driver} is not a Bible text driver (zText, zText4, rawText)"),
+            format!("module driver {driver} is not a Bible text driver (zText, zText4, rawText, rawText4)"),
         ));
     }
     let four = driver.ends_with('4');
@@ -591,37 +422,61 @@ pub fn read_sword(src: &dyn Source, conf_path: &str) -> Result<Bible, Error> {
     bible.metadata.versification = Some(versification_label(&vers));
 
     let source_type = conf.get("SourceType").unwrap_or("").to_ascii_lowercase();
-    let encoding = conf.get("Encoding").map(|s| s.to_string());
 
     let mut any = false;
     for t in ["ot", "nt"] {
         let Some(entries) = read_testament(src, &dir, t, &conf, four)? else {
             continue;
         };
+        if entries.iter().all(|e| e.data.is_empty()) {
+            // A module of one testament often has empty files for the other.
+            continue;
+        }
         any = true;
-        let decoded: Vec<String> = entries
-            .iter()
-            .map(|e| decode(e, encoding.as_deref()))
-            .collect();
-        let has_osis_books = decoded.iter().any(|e| book_start(e).is_some());
-        if has_osis_books {
-            walk_osis(&decoded, &mut bible);
-        } else {
-            let Some((ot, nt)) = versification_books(&vers) else {
-                return Err(unsupported(
-                    &module,
-                    format!("versification {vers} with {source_type} markup is not supported yet"),
+        let texts = decode(&entries, conf.get("Encoding"));
+        let has_markers = texts.iter().any(|e| book_start(e).is_some());
+        let markup = match source_type.as_str() {
+            "osis" => Markup::Osis,
+            "gbf" => Markup::Gbf,
+            // Some modules leave SourceType out.
+            "" if has_markers => Markup::Osis,
+            _ => Markup::Thml,
+        };
+        let layout = versification::slots(&vers, t).filter(|l| {
+            // Every entry with text must have a known place, or the layout is not the right one.
+            let lost = entries
+                .iter()
+                .enumerate()
+                .filter(|(i, e)| {
+                    !e.data.is_empty()
+                        && matches!(l.get(*i), None | Some(versification::Slot::Unknown))
+                })
+                .count();
+            if lost > 0 && !has_markers {
+                bible.warn(format!(
+                    "{lost} entries are outside the known {vers} versification and were left out"
                 ));
-            };
-            let list = if t == "ot" { ot } else { nt };
-            walk_counted(&decoded, list, &vers, &mut bible)?;
+            }
+            lost == 0 || !has_markers
+        });
+        if let Some(layout) = layout {
+            walk_layout(&entries, &texts, &layout, markup, &mut bible);
+        } else if has_markers {
+            walk_osis(&texts, &mut bible);
+        } else {
+            return Err(unsupported(
+                &module,
+                format!(
+                    "versification {vers} is not known, and the text does not mark its chapters"
+                ),
+            ));
         }
     }
     if !any {
         return Err(unsupported(
             &module,
             format!(
-                "no Bible data files found under {}",
+                "no Bible text found under {}",
                 if dir.is_empty() { "." } else { &dir }
             ),
         ));
@@ -674,9 +529,7 @@ fn walk_osis(entries: &[String], bible: &mut Bible) {
                         .map(|b| b.chapters.len() as u16 + 1)
                         .unwrap_or(1)
                 });
-            let mut tmp = Verse::default();
-            entry_text(entry, &Markup::Osis, &mut tmp);
-            chapter_headings = tmp.headings;
+            chapter_headings = read_entry(entry, Markup::Osis).headings;
             bible.books.last_mut().unwrap().chapters.push(Chapter {
                 number: n,
                 headings: std::mem::take(&mut chapter_headings),
@@ -703,75 +556,90 @@ fn walk_osis(entries: &[String], bible: &mut Bible) {
                 .unwrap_or(0);
         }
         verse_no += 1;
-        let mut v = Verse {
-            number: verse_no,
-            ..Default::default()
-        };
-        entry_text(entry, &Markup::Osis, &mut v);
+        let v = verse(verse_no, read_entry(entry, Markup::Osis));
         let b = bible.books.last_mut().unwrap();
         b.chapters.last_mut().unwrap().verses.push(v);
     }
 }
 
-fn walk_counted(
-    entries: &[String],
-    list: &[&str],
-    vers: &str,
+/// Places entries by the versification's layout.
+fn walk_layout(
+    entries: &[Slot],
+    texts: &[String],
+    layout: &[versification::Slot],
+    markup: Markup,
     bible: &mut Bible,
-) -> Result<(), Error> {
-    let _ = vers;
-    // KJV-style layout: 2 leading entries, book intro, then per chapter a chapter intro and verses.
-    // Without markup the counts come from the layout; use the actual entries and split on
-    // the known structure only when the entry count matches. Otherwise fall back to
-    // assuming every slot after the book intro is verses grouped by known counts.
-    let counts = kjv_counts();
-    let mut idx = 2usize;
-    for osis in list {
-        if idx >= entries.len() {
-            break;
-        }
-        let code = books::by_osis(osis).map(|b| b.code).unwrap_or(osis);
-        let chs = counts
-            .iter()
-            .find(|(c, _)| *c == code)
-            .map(|(_, v)| v.clone())
-            .unwrap_or_default();
-        idx += 1; // book introduction
-        push_book(bible, osis);
-        for (ci, nv) in chs.iter().enumerate() {
-            idx += 1; // chapter introduction
-            let mut ch = Chapter {
-                number: ci as u16 + 1,
-                ..Default::default()
-            };
-            for vi in 0..*nv {
-                if idx >= entries.len() {
-                    break;
+) {
+    let mut last_place = None;
+    for ((entry, text), slot) in entries.iter().zip(texts).zip(layout) {
+        match *slot {
+            versification::Slot::Front | versification::Slot::Unknown => {}
+            versification::Slot::Book(osis) => push_book(bible, osis),
+            versification::Slot::Chapter(_, number) => {
+                last_place = None;
+                let mut intro = read_entry(text, markup);
+                if !intro.text.is_empty() {
+                    // A summary of the chapter.
+                    intro.headings.push(intro.text);
                 }
-                let mut v = Verse {
-                    number: vi + 1,
-                    ..Default::default()
-                };
-                entry_text(&entries[idx], &Markup::Plain, &mut v);
-                // Strip GBF/ThML tags if present.
-                v.text = strip_tags(&entries[idx]);
-                ch.verses.push(v);
-                idx += 1;
+                if let Some(b) = bible.books.last_mut() {
+                    b.chapters.push(Chapter {
+                        number,
+                        headings: intro.headings,
+                        verses: Vec::new(),
+                    });
+                }
             }
-            bible.books.last_mut().unwrap().chapters.push(ch);
+            versification::Slot::Verse(_, _, number) => {
+                let Some(chapter) = bible.books.last_mut().and_then(|b| b.chapters.last_mut())
+                else {
+                    continue;
+                };
+                if entry.data.is_empty() {
+                    last_place = None;
+                    continue;
+                }
+                // Verses the source joins are stored once and pointed to from each number.
+                if last_place == Some(entry.place) {
+                    if let Some(v) = chapter.verses.last_mut() {
+                        v.end_number = Some(number);
+                        continue;
+                    }
+                }
+                last_place = Some(entry.place);
+                chapter.verses.push(verse(number, read_entry(text, markup)));
+            }
         }
     }
-    Ok(())
 }
 
-fn strip_tags(s: &str) -> String {
-    let mut v = Verse::default();
-    entry_text(s, &Markup::Gbf, &mut v);
-    v.text
+fn verse(number: u16, entry: Entry) -> Verse {
+    Verse {
+        number,
+        end_number: None,
+        text: entry.text,
+        headings: entry.headings,
+        notes: entry.notes,
+    }
 }
 
-/// Chapter verse counts for the SWORD KJV versification (English counts, except 3 John has
-/// 14 verses and Revelation 12 has 17).
-fn kjv_counts() -> Vec<(&'static str, Vec<u16>)> {
-    crate::versification::kjv_counts()
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unpacks_lzss() {
+        // Eight literals, then a copy of 6 bytes from where the first was written (4078).
+        let mut data = vec![0xFF];
+        data.extend(b"In the b");
+        data.extend([0b0000_0010, 0xEE, 0xF3, b'!']);
+        assert_eq!(lzss(&data), b"In the bIn the!");
+    }
+
+    #[test]
+    fn conf_continuation_lines() {
+        let c = parse_conf("[X]\nAbout=one \\\ntwo\nLang=en\n");
+        assert_eq!(c.get("About"), Some("one  two"));
+        assert_eq!(c.get("lang"), Some("en"));
+    }
 }

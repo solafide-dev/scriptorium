@@ -14,11 +14,11 @@ Scriptorium is a **reader**, not a converter. It does not write other Bible form
 
 | Format | Status | Notes |
 | --- | --- | --- |
-| USFM | Works | USFM 2 and 3, including nested `\+w` markers. Section headings and parallel-passage references (`\s`, `\r`) become headings; footnotes and cross-references are kept as notes; Strong's attributes are stripped. |
+| USFM | Works | USFM 2 and 3, including nested `\+w` markers and unfoldingWord's aligned texts. Section headings and parallel-passage references (`\s`, `\r`) and psalm titles (`\d`) become headings; footnotes and cross-references are kept as notes; Strong's numbers and other attributes are stripped. |
 | USX | Works | USX 3, milestone verses. |
-| OSIS XML | Works | Milestone and container verses. Psalm titles become headings. |
+| OSIS XML | Works | Milestone and container verses. Section and psalm titles become headings. |
 | Zefania XML | Works | Books by `bnumber`; `<CAPTION>` becomes a heading. |
-| SWORD (CrossWire) | Works for OSIS-markup modules; partial for others | `mods.d/*.conf` plus zText, zText4 (zlib) and rawText data, from a folder or zip. Locked modules (`CipherKey=` in the conf) give a clear error. Modules in GBF, ThML or plain-text markup are read, but superscriptions or tags can be left in verse text. LZSS-compressed modules are not supported. |
+| SWORD (CrossWire) | Works | `mods.d/*.conf` plus zText, zText4 (zlib or LZSS), rawText or rawText4 data, from a folder or zip, with OSIS, GBF, ThML or plain-text markup. Verses are placed by the module's own versification: KJV, KJVA, NRSV, NRSVA, MT, Leningrad, Catholic, Catholic2, German, Luther, Calvin, Segond, Synodal, SynodalProt, Vulg, LXX and Orthodox (for Orthodox, the books outside the Hebrew canon only if the module marks them). Locked modules (`CipherKey=` in the conf) give a clear error. |
 
 The format is detected automatically from a file, a folder or a zip.
 
@@ -98,8 +98,9 @@ The text dump has one verse per line: `CODE C:V<TAB>text`, for example `JHN 3:16
 
 - `schema` is `scriptorium/1` and changes only if the layout changes incompatibly.
 - `books[].code` is the USFM/Paratext book code (`GEN`, `JHN`, `1CO`).
-- Empty `headings`, `notes` and `warnings`, and missing `end_number`, are left out. `end_number` appears when the source joins verses (`\v 1-2`).
-- Metadata fields the source does not give are `null`. USFM and USX files usually give none.
+- Empty `headings`, `notes` and `warnings`, and missing `end_number`, are left out. `end_number` appears when the source joins verses (`\v 1-2`, or a SWORD module that stores two verses as one).
+- `headings` are on the verse they come before or inside, or on the chapter if they belong to all of it.
+- Metadata fields the source does not give are `null`. USFM and USX have no place for metadata, so it is taken from the files beside the books: `metadata.xml` (Digital Bible Library), `Settings.xml` (Paratext), `metadata.json` (Scripture Burrito), `manifest.yaml` (unfoldingWord) or `copr.htm` (eBible.org), and otherwise from the `\id` line where it names the translation.
 
 ## Library
 

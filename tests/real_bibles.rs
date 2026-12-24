@@ -78,6 +78,18 @@ fn real_bibles_agree_across_formats() {
             } else {
                 assert_eq!(j[0].verse.text, "For God so loved the world, that he gave his only begotten Son, that whosoever believeth in him should not perish, but have everlasting life.", "kjv {fmt}");
             }
+            // A psalm's title is a heading, of the psalm or of its first verse, in every format.
+            let psalm = b.book("PSA").unwrap().chapter(3).unwrap();
+            let titles = psalm.headings.iter().chain(&psalm.verses[0].headings);
+            assert_eq!(
+                titles.filter(|h| h.starts_with("A Psalm of David")).count(),
+                1,
+                "{tr} {fmt}: title of Psalm 3"
+            );
+            assert!(
+                !psalm.verses[0].text.contains("Absalom"),
+                "{tr} {fmt}: title of Psalm 3 in its text"
+            );
             loaded.push((fmt, b));
         }
         // Same verse set in every format.

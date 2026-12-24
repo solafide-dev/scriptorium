@@ -197,7 +197,53 @@ impl Book {
     }
 }
 
+impl Verse {
+    /// Adds a title that the source numbers as part of this verse. In the Psalms it is a heading,
+    /// unless it is all the verse has; elsewhere it is the verse's first words.
+    pub(crate) fn add_title(&mut self, title: String, psalms: bool) {
+        if title.is_empty() {
+            return;
+        }
+        if self.text.is_empty() {
+            self.text = title;
+        } else if psalms {
+            self.headings.push(title);
+        } else {
+            self.text = format!("{title} {}", self.text);
+        }
+    }
+}
+
+impl Book {
+    /// Adds headings that no verse follows, such as the closing line of Habakkuk, to the last one.
+    pub(crate) fn add_closing(&mut self, headings: &mut Vec<String>) {
+        let last = self.chapters.last_mut().and_then(|c| c.verses.last_mut());
+        if let Some(v) = last {
+            v.headings.append(headings);
+        }
+        headings.clear();
+    }
+}
+
 impl Chapter {
+    /// Adds a verse. A verse the source gives in parts (`3a`, `3b`) is put back together.
+    pub(crate) fn push_verse(&mut self, verse: Verse) {
+        match self.verses.last_mut() {
+            Some(last) if last.number == verse.number => {
+                if !verse.text.is_empty() {
+                    if !last.text.is_empty() {
+                        last.text.push(' ');
+                    }
+                    last.text.push_str(&verse.text);
+                }
+                last.end_number = last.end_number.max(verse.end_number);
+                last.headings.extend(verse.headings);
+                last.notes.extend(verse.notes);
+            }
+            _ => self.verses.push(verse),
+        }
+    }
+
     /// Finds a verse. A bridged verse (`1-2`) is found by any number in its range.
     pub fn verse(&self, number: u16) -> Option<&Verse> {
         self.verses.iter().find(|v| {

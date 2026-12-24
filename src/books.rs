@@ -123,6 +123,7 @@ pub const BOOKS: &[BookInfo] = &[
     b("PSS", "PssSol", "Psalms of Solomon", 0, false),
     b("DAG", "DanGr", "Daniel (Greek)", 0, false),
     b("LAO", "EpLao", "Laodiceans", 0, false),
+    b("ENO", "1En", "1 Enoch", 0, false),
 ];
 
 /// Looks up a book by its USFM/Paratext code (case-insensitive).

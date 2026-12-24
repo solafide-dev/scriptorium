@@ -82,3 +82,30 @@ fn locked_sword_module_is_reported() {
         other => panic!("expected LockedModule, got {other:?}"),
     }
 }
+
+#[test]
+fn osis_headings_and_early_verse_ends() {
+    let dir = std::env::temp_dir().join(format!("scriptorium-osis-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("test.xml");
+    std::fs::write(
+        &file,
+        r#"<osis><osisText osisIDWork="T"><header><work osisWork="T"><title>A Bible</title>
+        <rights>Public domain</rights></work></header><div type="book" osisID="Ps"><title>Psalms</title>
+        <chapter osisID="Ps.3"><title type="chapter">PSALM 3.</title><title type="psalm">Of
+        <w>David</w><note>A note.</note></title><lg><l><verse osisID="Ps.3.1" sID="a"/>Lord,<verse
+        eID="a"/></l></lg><title>The Choir</title><l>how many!</l><verse osisID="Ps.3.2"
+        sID="b"/><q marker="“"/>Many<verse eID="b"/></chapter></div></osisText></osis>"#,
+    )
+    .unwrap();
+    let b = open(&file).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(b.metadata.name.as_deref(), Some("A Bible"));
+    assert_eq!(b.metadata.copyright.as_deref(), Some("Public domain"));
+    let psalm = b.book("PSA").unwrap().chapter(3).unwrap();
+    assert_eq!(psalm.headings, ["PSALM 3."]);
+    assert_eq!(psalm.verses[0].headings, ["Of David", "The Choir"]);
+    assert_eq!(psalm.verses[0].notes[0].text, "A note.");
+    assert_eq!(psalm.verses[0].text, "Lord, how many!");
+    assert_eq!(psalm.verses[1].text, "“Many");
+}

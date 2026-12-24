@@ -1,9 +1,9 @@
 Third-Party Data and Attribution
 ================================
 
-Scriptorium includes chapter and verse counts used to place entries in SWORD
-modules whose markup does not name books and chapters. They are derived from
-the English versification table of SIL Global's libpalaso repository:
+Scriptorium includes the chapter and verse counts of the versifications SWORD
+modules use, to place their entries. The KJV counts are derived from the
+English versification table of SIL Global's libpalaso repository:
 
   Source:  https://github.com/sillsdev/libpalaso
   Path:    SIL.Scripture/Resources/eng.vrs.txt
@@ -14,3 +14,7 @@ SIL Global.
 
 The SWORD reader was written from published descriptions of the SWORD module
 format, not from CrossWire's GPL-licensed SWORD library.
+
+The counts of the other versifications were worked out from the book and
+chapter markers in published modules, by scripts/derive-versifications.py, not
+from CrossWire's tables.

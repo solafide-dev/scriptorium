@@ -12,6 +12,8 @@ use crate::error::{parse, Error};
 use crate::model::{clean_text, Bible, Book, Chapter, Note, Verse};
 use crate::xml::{attr, local_name, resolve_ref, text_of};
 
+use super::usfm::{is_heading, is_skipped, is_skipped_char};
+
 /// Which XML format is being read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum XmlFormat {
@@ -59,6 +61,8 @@ struct State {
     // Heading capture
     heading: Option<String>,
     heading_depth: usize,
+    /// The heading is the chapter's own, not a verse's.
+    chapter_heading: bool,
     pending_headings: Vec<String>,
     // Note capture
     note: Option<(String, String)>,
@@ -69,17 +73,30 @@ struct State {
     warnings: Vec<String>,
     meta_field: Option<String>,
     meta_buf: String,
-    pending_d: Option<String>,
-    pending_d_text: Option<String>,
-    d_had_verse: bool,
+    pending_notes: Vec<Note>,
+    /// Text outside any verse. In OSIS it is sometimes scripture: the verse was closed early.
+    loose: String,
+    keep_loose: bool,
+    /// A psalm title (USX `d`) being read.
+    title: Option<String>,
+    /// The verse began inside the title being read.
+    title_has_verse: bool,
+    /// A psalm title that was numbered as part of the current verse.
+    verse_title: String,
 }
 
 impl State {
     fn flush_verse(&mut self) {
+        if self.title_has_verse {
+            self.end_title();
+        }
         if let Some(mut v) = self.verse.take() {
             v.text = clean_text(&self.text);
+            let title = std::mem::take(&mut self.verse_title);
+            let psalms = self.book.as_ref().is_some_and(|b| b.code.starts_with("PS"));
+            v.add_title(title, psalms);
             if let Some(ch) = self.chapter.as_mut() {
-                ch.verses.push(v);
+                ch.push_verse(v);
             } else if let Some(b) = self.book.as_mut() {
                 // Verse outside a chapter (single-chapter books sometimes omit it).
                 if b.chapters.is_empty() {
@@ -88,15 +105,55 @@ impl State {
                         ..Default::default()
                     });
                 }
-                b.chapters.last_mut().unwrap().verses.push(v);
+                b.chapters.last_mut().unwrap().push_verse(v);
             }
         }
         self.text.clear();
         self.milestone_verse = false;
     }
 
+    /// Ends the text of a psalm title. A title that is numbered as a verse is a heading of that
+    /// verse, unless the verse has no other text.
+    fn end_title(&mut self) {
+        let Some(title) = self.title.as_mut() else {
+            return;
+        };
+        let title = clean_text(&std::mem::take(title));
+        if std::mem::take(&mut self.title_has_verse) {
+            self.verse_title = title;
+        } else if !title.is_empty() {
+            self.pending_headings.push(title);
+        }
+    }
+
+    fn end_note(&mut self) {
+        let Some((kind, body)) = self.note.take() else {
+            return;
+        };
+        let text = clean_text(&body);
+        if text.is_empty() {
+            return;
+        }
+        let note = Note { kind, text };
+        match self.verse.as_mut() {
+            Some(v) if self.heading.is_none() => v.notes.push(note),
+            _ => self.pending_notes.push(note),
+        }
+    }
+
+    /// Adds scripture found after the end of a verse and before the next to the verse it follows.
+    fn end_loose(&mut self) {
+        let text = clean_text(&std::mem::take(&mut self.loose));
+        let last = self.chapter.as_mut().and_then(|c| c.verses.last_mut());
+        if let (false, Some(v)) = (text.is_empty(), last) {
+            v.headings.append(&mut self.pending_headings);
+            v.text = format!("{} {text}", v.text).trim_start().to_string();
+        }
+    }
+
     fn flush_chapter(&mut self) {
         self.flush_verse();
+        self.end_loose();
         if let Some(mut ch) = self.chapter.take() {
             ch.headings.append(&mut self.pending_headings);
             if let Some(b) = self.book.as_mut() {
@@ -107,22 +164,20 @@ impl State {
 
     fn flush_book(&mut self) {
         self.flush_chapter();
-        if !self.pending_headings.is_empty() {
-            self.pending_headings.clear();
-        }
-        if let Some(b) = self.book.take() {
+        self.pending_notes.clear();
+        if let Some(mut b) = self.book.take() {
+            b.add_closing(&mut self.pending_headings);
             self.books.push(b);
         }
     }
 
     fn start_verse(&mut self, number: u16, end_number: Option<u16>, milestone: bool) {
-        if let Some(d) = self.pending_d.take() {
-            // A verse begins inside a `d` paragraph: the title is the verse text.
-            self.flush_verse();
-            self.d_had_verse = true;
-            self.pending_d_text = Some(d);
-        }
         self.flush_verse();
+        self.end_loose();
+        if self.title.is_some() {
+            self.end_title();
+            self.title_has_verse = true;
+        }
         if self.chapter.is_none() {
             self.chapter = Some(Chapter {
                 number: 1,
@@ -135,10 +190,7 @@ impl State {
             ..Default::default()
         };
         v.headings.append(&mut self.pending_headings);
-        if let Some(d) = self.pending_d_text.take() {
-            self.text.push_str(&d);
-            self.text.push(' ');
-        }
+        v.notes.append(&mut self.pending_notes);
         self.verse = Some(v);
         self.milestone_verse = milestone;
     }
@@ -147,16 +199,12 @@ impl State {
         if self.skip_depth > 0 {
             return;
         }
-        if let Some(d) = self.pending_d.as_mut() {
-            d.push_str(t);
-            return;
-        }
-        if let Some(h) = self.heading.as_mut() {
-            h.push_str(t);
-            return;
-        }
         if let Some((_, n)) = self.note.as_mut() {
             n.push_str(t);
+            return;
+        }
+        if let Some(h) = self.heading.as_mut().or(self.title.as_mut()) {
+            h.push_str(t);
             return;
         }
         if let Some(f) = self.meta_field.as_mut() {
@@ -164,21 +212,26 @@ impl State {
             self.meta_buf.push_str(t);
             return;
         }
-        if self.verse.is_some() {
+        if let Some(v) = self.verse.as_mut() {
+            if !t.trim().is_empty() {
+                // A heading belongs to whichever verse has the next text.
+                v.headings.append(&mut self.pending_headings);
+                v.notes.append(&mut self.pending_notes);
+            }
             self.text.push_str(t);
+        } else if self.keep_loose {
+            self.loose.push_str(t);
         }
     }
 
     fn end_heading(&mut self) {
-        if let Some(h) = self.heading.take() {
-            let h = clean_text(&h);
-            if h.is_empty() {
-                return;
-            }
-            match self.verse.as_mut() {
-                Some(v) => v.headings.push(h),
-                None => self.pending_headings.push(h),
-            }
+        let h = clean_text(&self.heading.take().unwrap_or_default());
+        if h.is_empty() {
+            return;
+        }
+        match self.chapter.as_mut() {
+            Some(ch) if std::mem::take(&mut self.chapter_heading) => ch.headings.push(h),
+            _ => self.pending_headings.push(h),
         }
     }
 }
@@ -255,7 +308,10 @@ pub fn parse_xml(
     let mut reader = Reader::from_str(text);
     reader.config_mut().trim_text(false);
     reader.config_mut().check_end_names = false;
-    let mut st = State::default();
+    let mut st = State {
+        keep_loose: format == XmlFormat::Osis,
+        ..Default::default()
+    };
     let fmt = format.name();
     let mut in_header = false;
     let mut zef_info_depth = 0usize;
@@ -352,6 +408,10 @@ fn handle_start(
     if *in_header {
         if !empty {
             st.skip_depth += 1;
+            if matches!(name, "title" | "language" | "rights") {
+                st.meta_field = Some(name.to_string());
+                st.meta_buf.clear();
+            }
         }
         return;
     }
@@ -370,11 +430,10 @@ fn handle_start(
         }
         return;
     }
-    if st.heading.is_some() {
+    if st.heading.is_some() && !name.eq_ignore_ascii_case("note") {
         if !empty {
             st.heading_depth += 1;
         }
-        // Notes inside headings are dropped with the heading's markup.
         return;
     }
 
@@ -413,15 +472,16 @@ fn handle_start(
             }
             "para" => {
                 let style = attr(e, "style").unwrap_or_default();
-                if is_usx_heading(&style) {
-                    st.heading = Some(String::new());
-                    st.heading_depth = 1;
+                if is_heading(&style) {
+                    if !empty {
+                        st.heading = Some(String::new());
+                        st.heading_depth = 1;
+                    }
                 } else if style == "d" {
-                    // A psalm title. Some USX files number it as a verse (`<verse number="1"/>`
-                    // inside the `d` paragraph); then it is kept as that verse, as in the USFM.
-                    st.pending_d = Some(String::new());
-                    st.d_had_verse = false;
-                } else if is_usx_skip(&style) {
+                    if !empty {
+                        st.title = Some(String::new());
+                    }
+                } else if is_skipped(&style) {
                     if style == "h" || style == "toc1" || style == "toc2" {
                         st.meta_field = Some(format!("usx:{style}"));
                         st.meta_buf.clear();
@@ -433,8 +493,12 @@ fn handle_start(
                     st.push_text(" ");
                 }
             }
+            "figure" | "sidebar" if !empty => st.skip_depth = 1,
+            "char" if !empty && is_skipped_char(&attr(e, "style").unwrap_or_default()) => {
+                st.skip_depth = 1;
+            }
             "table" | "row" | "cell" => st.push_text(" "),
-            _ => st.push_text(""),
+            _ => {}
         },
         XmlFormat::Osis => match name {
             "osisText" => {
@@ -451,7 +515,11 @@ fn handle_start(
             }
             "div" => {
                 let ty = attr(e, "type").unwrap_or_default();
-                if ty == "book" {
+                if ty == "colophon" && !empty {
+                    // "Written from Rome to Philemon, by Onesimus": not scripture.
+                    st.heading = Some(String::new());
+                    st.heading_depth = 1;
+                } else if ty == "book" {
                     if attr(e, "eID").is_some() && attr(e, "sID").is_none() {
                         st.flush_book();
                     } else {
@@ -467,7 +535,7 @@ fn handle_start(
                     let id = attr(e, "osisID").or_else(|| attr(e, "osisRef"));
                     let n = attr(e, "n")
                         .and_then(|n| parse_num(&n).0)
-                        .or_else(|| id.as_deref().and_then(|i| parse_osis_ref(i).2));
+                        .or_else(|| id.as_deref().and_then(|i| parse_osis_ref(i).1));
                     st.flush_chapter();
                     st.chapter = Some(Chapter {
                         number: n.unwrap_or(0),
@@ -531,14 +599,17 @@ fn handle_start(
                     st.note = None;
                 }
             }
-            "title" => {
+            // A title before the first chapter is the book's, which is not kept.
+            "title" if !empty && st.chapter.is_none() => st.skip_depth = 1,
+            "title" if !empty => {
                 st.heading = Some(String::new());
                 st.heading_depth = 1;
-                if empty {
-                    st.heading = None;
-                }
+                st.chapter_heading = attr(e, "type").as_deref() == Some("chapter");
             }
-            "milestone" | "lb" => st.push_text(" "),
+            "figure" if !empty => st.skip_depth = 1,
+            // Quotation marks can be written as an attribute.
+            "q" => st.push_text(&attr(e, "marker").unwrap_or_default()),
+            "milestone" | "lb" | "l" | "lg" | "p" | "cell" | "item" => st.push_text(" "),
             _ => {}
         },
         XmlFormat::Zefania => match name {
@@ -584,9 +655,10 @@ fn handle_start(
                 let (s, en) = parse_num(&raw);
                 st.start_verse(s.unwrap_or(0), en, false);
             }
-            "CAPTION" | "HEADING" => {
+            "CAPTION" | "HEADING" if !empty => {
                 st.heading = Some(String::new());
                 st.heading_depth = 1;
+                st.chapter_heading = st.verse.is_none();
             }
             "NOTE" | "REMARK" | "XREF" => {
                 let kind = if name == "XREF" {
@@ -601,39 +673,6 @@ fn handle_start(
             _ => {}
         },
     }
-}
-
-fn is_usx_heading(style: &str) -> bool {
-    let s = style.trim_end_matches(|c: char| c.is_ascii_digit());
-    matches!(s, "s" | "sr" | "sp" | "qa" | "ms" | "mr" | "r" | "sd")
-}
-
-fn is_usx_skip(style: &str) -> bool {
-    let s = style.trim_end_matches(|c: char| c.is_ascii_digit());
-    matches!(
-        s,
-        "h" | "toc"
-            | "toca"
-            | "mt"
-            | "mte"
-            | "imt"
-            | "rem"
-            | "ie"
-            | "iot"
-            | "io"
-            | "is"
-            | "ip"
-            | "im"
-            | "ipi"
-            | "imi"
-            | "ipq"
-            | "imq"
-            | "ipr"
-            | "iq"
-            | "ib"
-            | "iex"
-            | "imte"
-    )
 }
 
 fn handle_end(
@@ -667,6 +706,17 @@ fn handle_end(
         return;
     }
     if *in_header {
+        if let Some(field) = st.meta_field.take() {
+            let value = Some(clean_text(&st.meta_buf)).filter(|v| !v.is_empty());
+            let target = match field.as_str() {
+                "title" => &mut bible.metadata.name,
+                "language" => &mut bible.metadata.language,
+                _ => &mut bible.metadata.copyright,
+            };
+            if target.is_none() {
+                *target = value;
+            }
+        }
         if name == "header" {
             *in_header = false;
             st.skip_depth = 0;
@@ -702,42 +752,14 @@ fn handle_end(
     if st.note.is_some() {
         st.note_depth = st.note_depth.saturating_sub(1);
         if st.note_depth == 0 {
-            if let Some((kind, body)) = st.note.take() {
-                let body = clean_text(&body);
-                if let Some(v) = st.verse.as_mut() {
-                    if !body.is_empty() {
-                        v.notes.push(Note { kind, text: body });
-                    }
-                }
-            }
+            st.end_note();
         }
         return;
     }
     if st.heading.is_some() {
         st.heading_depth = st.heading_depth.saturating_sub(1);
         if st.heading_depth == 0 {
-            let h = st
-                .heading
-                .take()
-                .map(|h| clean_text(&h))
-                .unwrap_or_default();
-            if !h.is_empty() {
-                let is_book_title = format == XmlFormat::Osis && false;
-                let _ = is_book_title;
-                match st.verse.as_mut() {
-                    Some(v) if !st.text.trim().is_empty() => v.headings.push(h),
-                    Some(_) => st.pending_headings.push(h),
-                    None => {
-                        if format == XmlFormat::Zefania {
-                            if let Some(ch) = st.chapter.as_mut() {
-                                ch.headings.push(h);
-                                return;
-                            }
-                        }
-                        st.pending_headings.push(h)
-                    }
-                }
-            }
+            st.end_heading();
         }
         return;
     }
@@ -753,17 +775,8 @@ fn handle_end(
         (XmlFormat::Zefania, "CHAPTER") => st.flush_chapter(),
         (XmlFormat::Zefania, "BIBLEBOOK") => st.flush_book(),
         (XmlFormat::Usx, "para") => {
-            if let Some(d) = st.pending_d.take() {
-                let d = clean_text(&d);
-                if !d.is_empty() {
-                    match st.verse.as_mut() {
-                        Some(v) => v.headings.push(d),
-                        None => st.pending_headings.push(d),
-                    }
-                }
-            } else if st.d_had_verse {
-                st.d_had_verse = false;
-            }
+            st.end_title();
+            st.title = None;
             st.push_text(" ");
         }
         _ => {}

@@ -1,6 +1,8 @@
 //! Format detection and reading.
 
+mod metadata;
 pub mod sword;
+mod sword_markup;
 pub mod usfm;
 pub mod xmlbible;
 
@@ -183,6 +185,7 @@ fn read_source(src: &dyn Source, name: &str, force: Option<Format>) -> Result<Bi
             usfm::parse_usfm(&text, f, &mut bible);
         }
         bible.format = "usfm".into();
+        metadata::fill(src, &mut bible.metadata)?;
         return Ok(bible);
     }
 
@@ -227,6 +230,7 @@ fn read_source(src: &dyn Source, name: &str, force: Option<Format>) -> Result<Bi
     if bible.format.is_empty() {
         return Err(Error::UnknownFormat(name.into()));
     }
+    metadata::fill(src, &mut bible.metadata)?;
     Ok(bible)
 }
 
