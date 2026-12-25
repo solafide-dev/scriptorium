@@ -28,7 +28,10 @@ const FILES: &[(&str, &str, &str)] = &[
     ("kjv", "usx", "kjv/usx/kjv_usx.zip"),
 ];
 
-fn verse_map(b: &Bible) -> BTreeMap<(String, u16, u16), String> {
+/// Verse text by book code, chapter and verse.
+type Verses = BTreeMap<(String, u16, u16), String>;
+
+fn verse_map(b: &Bible) -> Verses {
     let mut m = BTreeMap::new();
     for bk in &b.books {
         for ch in &bk.chapters {
@@ -49,7 +52,16 @@ fn loose(t: &str) -> String {
 }
 
 #[test]
-fn real_bibles_agree_across_formats() {
+fn bsb_agrees_across_formats() {
+    agrees_across_formats("bsb");
+}
+
+#[test]
+fn kjv_agrees_across_formats() {
+    agrees_across_formats("kjv");
+}
+
+fn agrees_across_formats(tr: &str) {
     let root = data_dir();
     if !root.is_dir() {
         eprintln!(
@@ -58,67 +70,64 @@ fn real_bibles_agree_across_formats() {
         );
         return;
     }
-    for tr in ["bsb", "kjv"] {
-        let mut loaded: Vec<(&str, Bible)> = Vec::new();
-        for (t, fmt, rel) in FILES {
-            if *t != tr {
-                continue;
-            }
-            let p = root.join(rel);
-            assert!(p.exists(), "missing {}", p.display());
-            let b = open(&p).unwrap_or_else(|e| panic!("{tr} {fmt}: {e}"));
-            assert_eq!(b.format, *fmt, "{tr} {fmt}: detected format");
-            assert_eq!(b.books.len(), 66, "{tr} {fmt}: book count");
-            let expected = if tr == "bsb" { 31_086 } else { 31_102 };
-            assert_eq!(b.verse_count(), expected, "{tr} {fmt}: verse count");
-            let j = b.lookup("John 3:16").unwrap();
-            assert_eq!(j.len(), 1);
-            if tr == "bsb" {
-                assert_eq!(j[0].verse.text, "For God so loved the world that He gave His one and only Son, that everyone who believes in Him shall not perish but have eternal life.", "bsb {fmt}");
-            } else {
-                assert_eq!(j[0].verse.text, "For God so loved the world, that he gave his only begotten Son, that whosoever believeth in him should not perish, but have everlasting life.", "kjv {fmt}");
-            }
-            // A psalm's title is a heading, of the psalm or of its first verse, in every format.
-            let psalm = b.book("PSA").unwrap().chapter(3).unwrap();
-            let titles = psalm.headings.iter().chain(&psalm.verses[0].headings);
-            assert_eq!(
-                titles.filter(|h| h.starts_with("A Psalm of David")).count(),
-                1,
-                "{tr} {fmt}: title of Psalm 3"
-            );
-            assert!(
-                !psalm.verses[0].text.contains("Absalom"),
-                "{tr} {fmt}: title of Psalm 3 in its text"
-            );
-            loaded.push((fmt, b));
+    let mut loaded: Vec<(&str, Bible)> = Vec::new();
+    for (t, fmt, rel) in FILES {
+        if *t != tr {
+            continue;
         }
-        // Same verse set in every format.
-        let maps: Vec<(&str, BTreeMap<(String, u16, u16), String>)> =
-            loaded.iter().map(|(f, b)| (*f, verse_map(b))).collect();
-        let (base_fmt, base) = &maps[0];
-        for (fmt, m) in &maps[1..] {
-            assert_eq!(
-                base.keys().collect::<Vec<_>>(),
-                m.keys().collect::<Vec<_>>(),
-                "{tr}: {base_fmt} and {fmt} have different verse sets"
-            );
-            // Text: most verses must agree once punctuation spacing is ignored. The rest are
-            // source differences (poetry lines split across verses, edition wording, added
-            // subscripts), so allow a small share.
-            let diff = base
-                .iter()
-                .filter(|(k, v)| loose(v) != loose(&m[*k]))
-                .count();
-            let share = diff as f64 / base.len() as f64;
-            eprintln!(
-                "{tr}: {base_fmt} vs {fmt}: {diff} of {} verses differ ({:.1}%)",
-                base.len(),
-                share * 100.0
-            );
-            assert!(
-                share < 0.02,
-                "{tr}: {base_fmt} vs {fmt}: {diff} verses differ"
-            );
+        let p = root.join(rel);
+        assert!(p.exists(), "missing {}", p.display());
+        let b = open(&p).unwrap_or_else(|e| panic!("{tr} {fmt}: {e}"));
+        assert_eq!(b.format, *fmt, "{tr} {fmt}: detected format");
+        assert_eq!(b.books.len(), 66, "{tr} {fmt}: book count");
+        let expected = if tr == "bsb" { 31_086 } else { 31_102 };
+        assert_eq!(b.verse_count(), expected, "{tr} {fmt}: verse count");
+        let j = b.lookup("John 3:16").unwrap();
+        assert_eq!(j.len(), 1);
+        if tr == "bsb" {
+            assert_eq!(j[0].verse.text, "For God so loved the world that He gave His one and only Son, that everyone who believes in Him shall not perish but have eternal life.", "bsb {fmt}");
+        } else {
+            assert_eq!(j[0].verse.text, "For God so loved the world, that he gave his only begotten Son, that whosoever believeth in him should not perish, but have everlasting life.", "kjv {fmt}");
         }
+        // A psalm's title is a heading, of the psalm or of its first verse, in every format.
+        let psalm = b.book("PSA").unwrap().chapter(3).unwrap();
+        let titles = psalm.headings.iter().chain(&psalm.verses[0].headings);
+        assert_eq!(
+            titles.filter(|h| h.starts_with("A Psalm of David")).count(),
+            1,
+            "{tr} {fmt}: title of Psalm 3"
+        );
+        assert!(
+            !psalm.verses[0].text.contains("Absalom"),
+            "{tr} {fmt}: title of Psalm 3 in its text"
+        );
+        loaded.push((fmt, b));
+    }
+    // Same verse set in every format.
+    let maps: Vec<(&str, Verses)> = loaded.iter().map(|(f, b)| (*f, verse_map(b))).collect();
+    let (base_fmt, base) = &maps[0];
+    for (fmt, m) in &maps[1..] {
+        assert_eq!(
+            base.keys().collect::<Vec<_>>(),
+            m.keys().collect::<Vec<_>>(),
+            "{tr}: {base_fmt} and {fmt} have different verse sets"
+        );
+        // Text: most verses must agree once punctuation spacing is ignored. The rest are
+        // source differences (poetry lines split across verses, edition wording, added
+        // subscripts), so allow a small share.
+        let diff = base
+            .iter()
+            .filter(|(k, v)| loose(v) != loose(&m[*k]))
+            .count();
+        let share = diff as f64 / base.len() as f64;
+        eprintln!(
+            "{tr}: {base_fmt} vs {fmt}: {diff} of {} verses differ ({:.1}%)",
+            base.len(),
+            share * 100.0
+        );
+        assert!(
+            share < 0.02,
+            "{tr}: {base_fmt} vs {fmt}: {diff} verses differ"
+        );
     }
 }

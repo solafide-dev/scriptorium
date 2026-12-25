@@ -1,6 +1,23 @@
 Third-Party Data and Attribution
 ================================
 
+The Berean Standard Bible
+-------------------------
+
+The Holy Bible, Berean Standard Bible, BSB is produced in cooperation with
+Bible Hub, Discovery Bible, OpenBible.com, and the Berean Bible Translation
+Committee. This text of God's Word has been dedicated to the public domain.
+
+  Homepage:  https://berean.bible
+  Terms:     https://berean.bible/terms.htm (public domain since April 30, 2023)
+  Source:    https://bereanbible.com/bsb_usfm.zip
+
+Scriptorium carries the publisher's USFM files unchanged, joined and compressed
+by scripts/build-bsb.py. data/bsb-source.txt records the date and sha256.
+
+Versification tables
+--------------------
+
 Scriptorium includes the chapter and verse counts of the versifications SWORD
 modules use, to place their entries. The KJV counts are derived from the
 English versification table of SIL Global's libpalaso repository:

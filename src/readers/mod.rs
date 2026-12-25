@@ -103,13 +103,14 @@ pub fn open_with(path: impl AsRef<Path>, options: &OpenOptions) -> Result<Bible,
             b
         }
     };
-    bible.normalize();
-    sort_books(&mut bible);
+    finish(&mut bible);
     Ok(bible)
 }
 
-fn sort_books(b: &mut Bible) {
-    b.books.sort_by_key(|bk| books::order(&bk.code));
+/// Puts what a reader gave in order.
+pub(crate) fn finish(bible: &mut Bible) {
+    bible.normalize();
+    bible.books.sort_by_key(|b| books::order(&b.code));
 }
 
 fn ext(name: &str) -> String {

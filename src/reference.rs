@@ -150,7 +150,21 @@ pub fn parse_reference(input: &str) -> Result<Reference, Error> {
 }
 
 impl Bible {
-    /// Looks up a reference string and returns the verses it covers, in order.
+    /// Looks up a reference as written and returns the verses it covers, in order. See
+    /// [`parse_reference`] for what is understood.
+    ///
+    /// ```
+    /// # #[cfg(feature = "bsb")] {
+    /// let found = scriptorium::bsb().lookup("Ps 23:1-2")?;
+    /// let text: Vec<&str> = found.iter().map(|f| f.verse.text.as_str()).collect();
+    /// assert_eq!(
+    ///     text.join(" "),
+    ///     "The LORD is my shepherd; I shall not want. He makes me lie down in green pastures; \
+    ///      He leads me beside quiet waters."
+    /// );
+    /// # }
+    /// # Ok::<(), scriptorium::Error>(())
+    /// ```
     pub fn lookup(&self, reference: &str) -> Result<Vec<FoundVerse<'_>>, Error> {
         let r = parse_reference(reference)?;
         self.lookup_reference(&r)
@@ -164,18 +178,7 @@ impl Bible {
             .find(|b| b.code == r.book)
             .ok_or_else(|| Error::NotFound(r.to_string()))?;
         let Some(sc) = r.start_chapter else {
-            return Ok(book
-                .chapters
-                .iter()
-                .flat_map(|c| {
-                    c.verses.iter().map(move |v| FoundVerse {
-                        book: &book.code,
-                        book_name: &book.name,
-                        chapter: c.number,
-                        verse: v,
-                    })
-                })
-                .collect());
+            return Ok(book.verses().collect());
         };
         let ec = r.end_chapter.unwrap_or(sc);
         let mut out = Vec::new();

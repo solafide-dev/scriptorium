@@ -1,0 +1,9 @@
+The Berean Standard Bible, as built into Scriptorium. Written by scripts/build-bsb.py.
+
+source:  https://bereanbible.com/bsb_usfm.zip
+fetched: 2026-12-24
+sha256:  be31ef23eb38492de9e6e17983b7d46a1a4abe010bd1ff2ad3e338795d21233d
+terms:   https://berean.bible/terms.htm (dedicated to the public domain on April 30, 2023)
+
+bsb.usfm.gz holds that zip's 66 USFM files, unchanged, joined in order of file name.
+unpacked: 5046866 bytes, sha256 a6de17c0db18000818e9de6c4af303ce92b3882b25883dd28f404431e060c2fc

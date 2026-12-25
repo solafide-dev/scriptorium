@@ -1,10 +1,11 @@
 //! The `scriptorium` command-line tool.
 
+use std::borrow::Cow;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use scriptorium::model::Bible;
 use scriptorium::{open_with, Format, OpenOptions};
 
@@ -14,13 +15,30 @@ use scriptorium::{open_with, Format, OpenOptions};
     version,
     about = "Read any Bible file (OSIS, USFM, USX, Zefania, SWORD) into one model.",
     long_about = "Scriptorium reads Bible files in many formats into one model.\n\n\
-        <file> can be a single file (a USFM book, an OSIS, USX or Zefania document), a folder of\n\
+        [FILE] can be a single file (a USFM book, an OSIS, USX or Zefania document), a folder of\n\
         books, a zip of any of these, or a SWORD module folder or zip. The format is detected\n\
-        automatically."
+        automatically. With no file, the built-in Berean Standard Bible is used."
 )]
 struct Cli {
     #[command(subcommand)]
     command: Command,
+}
+
+/// Which Bible to read.
+#[derive(Args)]
+struct Source {
+    /// Bible file, folder or zip. Without one, the built-in Bible is used.
+    file: Option<PathBuf>,
+    /// Use a built-in Bible, by name.
+    #[arg(long, value_enum, conflicts_with = "file")]
+    bible: Option<BuiltIn>,
+}
+
+/// The Bibles Scriptorium carries.
+#[derive(Clone, Copy, ValueEnum)]
+enum BuiltIn {
+    /// Berean Standard Bible.
+    Bsb,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -33,23 +51,24 @@ enum DumpFormat {
 enum Command {
     /// Show the detected format, metadata, and book and verse counts.
     Info {
-        /// Bible file, folder or zip.
-        file: PathBuf,
-        /// Force the input format instead of detecting it.
-        #[arg(long)]
+        #[command(flatten)]
+        source: Source,
+        /// Force the file's format instead of detecting it.
+        #[arg(long, requires = "file")]
         format: Option<String>,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
     },
     /// Look up a reference, such as "John 3:16", "Ps 23:1-6" or "Genesis 1-2".
+    #[command(allow_missing_positional = true)]
     Ref {
-        /// Bible file, folder or zip.
-        file: PathBuf,
+        #[command(flatten)]
+        source: Source,
         /// The reference.
         reference: String,
-        /// Force the input format instead of detecting it.
-        #[arg(long)]
+        /// Force the file's format instead of detecting it.
+        #[arg(long, requires = "file")]
         format: Option<String>,
         /// Print JSON instead of text.
         #[arg(long)]
@@ -57,13 +76,13 @@ enum Command {
     },
     /// Write the whole Bible as JSON or plain text.
     Dump {
-        /// Bible file, folder or zip.
-        file: PathBuf,
+        #[command(flatten)]
+        source: Source,
         /// Output format.
         #[arg(long, value_enum, default_value_t = DumpFormat::Json)]
         format: DumpFormat,
-        /// Force the input format instead of detecting it.
-        #[arg(long = "input-format")]
+        /// Force the file's format instead of detecting it.
+        #[arg(long = "input-format", requires = "file")]
         input_format: Option<String>,
     },
     /// List the supported formats.
@@ -81,9 +100,26 @@ fn options(format: &Option<String>) -> Result<OpenOptions, String> {
     }
 }
 
-fn load(file: &PathBuf, format: &Option<String>) -> Result<Bible, String> {
+fn load(source: &Source, format: &Option<String>) -> Result<Cow<'static, Bible>, String> {
+    let Some(file) = &source.file else {
+        return built_in(source.bible.unwrap_or(BuiltIn::Bsb)).map(Cow::Borrowed);
+    };
     let opts = options(format)?;
-    open_with(file, &opts).map_err(|e| e.to_string())
+    open_with(file, &opts)
+        .map(Cow::Owned)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(feature = "bsb")]
+fn built_in(bible: BuiltIn) -> Result<&'static Bible, String> {
+    match bible {
+        BuiltIn::Bsb => Ok(scriptorium::bsb()),
+    }
+}
+
+#[cfg(not(feature = "bsb"))]
+fn built_in(_: BuiltIn) -> Result<&'static Bible, String> {
+    Err("this build has no built-in Bible; name a Bible file".into())
 }
 
 fn opt(v: &Option<String>) -> &str {
@@ -95,8 +131,13 @@ fn run() -> Result<(), String> {
     let stdout = io::stdout();
     let mut out = stdout.lock();
     match cli.command {
-        Command::Info { file, format, json } => {
-            let b = load(&file, &format)?;
+        Command::Info {
+            source,
+            format,
+            json,
+        } => {
+            let b = load(&source, &format)?;
+            let built_in = source.file.is_none();
             if json {
                 let books: Vec<serde_json::Value> = b
                     .books
@@ -110,7 +151,7 @@ fn run() -> Result<(), String> {
                         })
                     })
                     .collect();
-                let v = serde_json::json!({
+                let mut v = serde_json::json!({
                     "format": b.format,
                     "metadata": b.metadata,
                     "books": b.book_count(),
@@ -119,8 +160,14 @@ fn run() -> Result<(), String> {
                     "warnings": b.warnings,
                     "book_list": books,
                 });
+                if built_in {
+                    v["built_in"] = true.into();
+                }
                 writeln!(out, "{}", serde_json::to_string_pretty(&v).unwrap()).ok();
                 return Ok(());
+            }
+            if built_in {
+                writeln!(out, "Built into Scriptorium").ok();
             }
             writeln!(out, "Format: {}", b.format).ok();
             writeln!(out, "Name: {}", opt(&b.metadata.name)).ok();
@@ -157,12 +204,15 @@ fn run() -> Result<(), String> {
             }
         }
         Command::Ref {
-            file,
+            source,
             reference,
             format,
             json,
         } => {
-            let b = load(&file, &format)?;
+            if source.file.is_none() && Path::new(&reference).exists() {
+                return Err(format!("give a reference to look up in {reference}"));
+            }
+            let b = load(&source, &format)?;
             let found = b.lookup(&reference).map_err(|e| e.to_string())?;
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&found).unwrap()).ok();
@@ -178,14 +228,14 @@ fn run() -> Result<(), String> {
             }
         }
         Command::Dump {
-            file,
+            source,
             format,
             input_format,
         } => {
-            let b = load(&file, &input_format)?;
+            let b = load(&source, &input_format)?;
             match format {
                 DumpFormat::Json => {
-                    let mut v = serde_json::to_value(&b).map_err(|e| e.to_string())?;
+                    let mut v = serde_json::to_value(&*b).map_err(|e| e.to_string())?;
                     if let Some(obj) = v.as_object_mut() {
                         let mut ordered = serde_json::Map::new();
                         ordered.insert("schema".into(), serde_json::json!("scriptorium/1"));
@@ -231,6 +281,15 @@ fn run() -> Result<(), String> {
             writeln!(out, "  zefania  Zefania XML (.xml)").ok();
             writeln!(out, "  sword    CrossWire SWORD modules (mods.d/*.conf with zText, zText4, rawText or rawText4 data)").ok();
             writeln!(out).ok();
+            if cfg!(feature = "bsb") {
+                writeln!(
+                    out,
+                    "Built-in Bible (used when no file is given, or named with --bible):"
+                )
+                .ok();
+                writeln!(out, "  bsb      Berean Standard Bible, public domain").ok();
+                writeln!(out).ok();
+            }
             writeln!(out, "Output formats for `dump`: json, text. Scriptorium reads; it does not write Bible formats.").ok();
         }
     }

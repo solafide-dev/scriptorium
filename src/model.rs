@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::books;
+use crate::error::Error;
+use crate::reference::Reference;
 
 /// A Bible translation read from a file, directory or zip.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -98,6 +100,102 @@ pub struct FoundVerse<'a> {
     pub verse: &'a Verse,
 }
 
+impl FoundVerse<'_> {
+    /// Where the verse is. It prints as `John 3:16`, with the book's English name.
+    pub fn reference(&self) -> Reference {
+        Reference {
+            book: self.book.to_string(),
+            start_chapter: Some(self.chapter),
+            start_verse: Some(self.verse.number),
+            end_chapter: self.verse.end_number.map(|_| self.chapter),
+            end_verse: self.verse.end_number,
+        }
+    }
+
+    /// The book's number, from 1 (Genesis) to 66 (Revelation), or `None` for any other book.
+    pub fn book_number(&self) -> Option<u16> {
+        books::by_code(self.book)?.number()
+    }
+}
+
+/// Finding verses by number. Books are numbered 1 (Genesis) to 66 (Revelation), as in
+/// [`books::by_number`]. To find a verse by a written reference, use [`Bible::lookup`].
+impl Bible {
+    /// A book, by number.
+    pub fn book_by_number(&self, book: u16) -> Option<&Book> {
+        let code = books::by_number(book)?.code;
+        self.books.iter().find(|b| b.code == code)
+    }
+
+    /// A chapter, by book and chapter number.
+    ///
+    /// ```
+    /// # #[cfg(feature = "bsb")] {
+    /// let psalm = scriptorium::bsb().chapter(19, 23).unwrap();
+    /// assert_eq!(psalm.verses.len(), 6);
+    /// assert_eq!(psalm.verses[0].headings[0], "The LORD Is My Shepherd");
+    /// # }
+    /// ```
+    pub fn chapter(&self, book: u16, chapter: u16) -> Option<&Chapter> {
+        self.book_by_number(book)?.chapter(chapter)
+    }
+
+    /// A verse, by book, chapter and verse number. Where the source joins verses, as in `1-2`,
+    /// either number finds them.
+    ///
+    /// ```
+    /// # #[cfg(feature = "bsb")] {
+    /// let bible = scriptorium::bsb();
+    /// assert_eq!(bible.verse(43, 11, 35).unwrap().text, "Jesus wept.");
+    /// assert!(bible.verse(43, 11, 99).is_none());
+    /// # }
+    /// ```
+    pub fn verse(&self, book: u16, chapter: u16, verse: u16) -> Option<&Verse> {
+        self.chapter(book, chapter)?.verse(verse)
+    }
+
+    /// The verses of a book from one chapter and verse to another, both included. The two may be
+    /// in different chapters. It is an error if none of them is in this Bible.
+    ///
+    /// ```
+    /// # #[cfg(feature = "bsb")] {
+    /// // Genesis 1:31 to 2:3.
+    /// let found = scriptorium::bsb().range(1, (1, 31), (2, 3))?;
+    /// let places: Vec<String> = found.iter().map(|f| f.reference().to_string()).collect();
+    /// assert_eq!(places, ["Genesis 1:31", "Genesis 2:1", "Genesis 2:2", "Genesis 2:3"]);
+    /// # }
+    /// # Ok::<(), scriptorium::Error>(())
+    /// ```
+    pub fn range(
+        &self,
+        book: u16,
+        from: (u16, u16),
+        to: (u16, u16),
+    ) -> Result<Vec<FoundVerse<'_>>, Error> {
+        let info = books::by_number(book).ok_or_else(|| Error::NotFound(format!("book {book}")))?;
+        self.lookup_reference(&Reference {
+            book: info.code.to_string(),
+            start_chapter: Some(from.0),
+            start_verse: Some(from.1),
+            end_chapter: Some(to.0),
+            end_verse: Some(to.1),
+        })
+    }
+
+    /// Every verse, in order, with where it is.
+    ///
+    /// ```
+    /// # #[cfg(feature = "bsb")] {
+    /// let bible = scriptorium::bsb();
+    /// let shortest = bible.verses().min_by_key(|f| f.verse.text.len()).unwrap();
+    /// assert_eq!(shortest.reference().to_string(), "John 11:35");
+    /// # }
+    /// ```
+    pub fn verses(&self) -> impl Iterator<Item = FoundVerse<'_>> {
+        self.books.iter().flat_map(Book::verses)
+    }
+}
+
 impl Bible {
     /// Finds a book by code, name or abbreviation, preferring books actually in this Bible.
     pub fn book(&self, name: &str) -> Option<&Book> {
@@ -186,6 +284,18 @@ impl Bible {
 }
 
 impl Book {
+    /// Every verse of the book, in order, with where it is.
+    pub fn verses(&self) -> impl Iterator<Item = FoundVerse<'_>> {
+        self.chapters.iter().flat_map(move |c| {
+            c.verses.iter().map(move |verse| FoundVerse {
+                book: &self.code,
+                book_name: &self.name,
+                chapter: c.number,
+                verse,
+            })
+        })
+    }
+
     /// Number of verses in the book.
     pub fn verse_count(&self) -> usize {
         self.chapters.iter().map(|c| c.verses.len()).sum()

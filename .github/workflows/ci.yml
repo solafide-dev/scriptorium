@@ -26,10 +26,17 @@ jobs:
         run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets
+      - name: Check the library without the command line
+        run: |
+          cargo check --lib --no-default-features
+          cargo check --lib --no-default-features --features bsb
       - name: Test fixtures
         run: cargo test --workspace
       - name: Download BSB and KJV test files
         run: python3 scripts/fetch-fixtures.py
+        shell: bash
+      - name: Check the built-in Bible against its source
+        run: python3 scripts/build-bsb.py --check --from test-data/bsb/usfm/bsb_usfm.zip
         shell: bash
       - name: Test real Bibles
         run: cargo test --workspace

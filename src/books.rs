@@ -15,6 +15,14 @@ pub struct BookInfo {
     pub protestant: bool,
 }
 
+impl BookInfo {
+    /// The book's number, from 1 (Genesis) to 66 (Revelation), or `None` for a book outside the
+    /// Protestant canon, which has no agreed number.
+    pub fn number(&self) -> Option<u16> {
+        self.protestant.then_some(self.zefania)
+    }
+}
+
 const fn b(
     code: &'static str,
     osis: &'static str,
@@ -147,6 +155,19 @@ pub fn by_osis(id: &str) -> Option<&'static BookInfo> {
 /// Looks up a book by its Zefania `bnumber`.
 pub fn by_zefania_number(n: u16) -> Option<&'static BookInfo> {
     BOOKS.iter().find(|b| b.zefania == n && n != 0)
+}
+
+/// Looks up a book by its number, from 1 (Genesis) to 66 (Revelation).
+///
+/// ```
+/// use scriptorium::books;
+///
+/// let john = books::by_number(43).unwrap();
+/// assert_eq!((john.code, john.name), ("JHN", "John"));
+/// assert_eq!(books::by_name("Jn").unwrap().number(), Some(43));
+/// ```
+pub fn by_number(n: u16) -> Option<&'static BookInfo> {
+    BOOKS.iter().find(|b| b.number() == Some(n))
 }
 
 /// Position of a book in [`BOOKS`], used for sorting. Unknown codes sort last.
